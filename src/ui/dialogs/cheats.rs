@@ -1,12 +1,19 @@
 // ============================================================================
 // ui/dialogs/cheats.rs — fenêtre « Cheats & Modificateurs Open-Source » d'un jeu
 //   - Affiche immédiatement les cheats intégrés au moteur (Unreal 4/5 RE-UE4SS,
-//     Unity BepInEx + UnityExplorer F7, Supergiant Lua Hades) sans table externe ;
-//   - Permet de chercher dans 9 dépôts GitHub .CT (~6 500+ tables) avec barre
-//     de recherche libre, d'importer un .CT/.json ou de scanner /proc/<pid>/mem.
+//     Unity BepInEx + UnityExplorer F7, Supergiant Lua Hades, Godot, Ren'Py,
+//     Insomniac & Snowdrop) sans table externe ;
+//   - Interprète sémantiquement les tables `.CT` / `.pct` / `.gct` / `.json` :
+//     regroupement hiérarchique par catégorie, chaîne mémoire lisible
+//     (`[Game.exe+0x1A2B] → +0x20 • f32`), aperçu temps réel `En jeu : <val>`,
+//     listes déroulantes `<DropDownList>`, toggles booléens 0/1 et diagnostic
+//     explicite des tables 100 % `alloc`/`registersymbol` avec bouton `Retirer` ;
+//   - Recherche consolidée multi-sources (25 dépôts GitHub + GitLab + GitHub
+//     Search/Releases `.ct`/`.zip` + Archive.org, > 20 000 tables).
 // ============================================================================
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{self, TryRecvError};
@@ -14,23 +21,39 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, DropDown, Entry, Expander, FileDialog, FileFilter, Label,
-    Orientation, ScrolledWindow, Separator, Spinner, Switch, Window,
+    Align, Box as GtkBox, Button, DropDown, Entry, EventControllerFocus, Expander, FileDialog,
+    FileFilter, Label, Orientation, PolicyType, ScrolledWindow, SearchEntry, Separator, Spinner,
+    Switch, Window,
 };
 
 use crate::cheats::{
-    self, CheatEntry, CheatTarget, CheatValueType, GameEngine, LiveScanner, RemoteCtHit, ScanHit,
+    self, CheatEntry, CheatTable, CheatTarget, CheatUiControl, CheatValueType, DropDownOption,
+    LiveScanner, RemoteCtHit, ScanHit,
 };
 use crate::config::{Game, slug};
 use crate::ui::actions::UiCtx;
 
+type RebuildCallbackSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+type EntryCommitFn = Rc<dyn Fn(&Entry, bool)>;
+
 fn ct_json_filter() -> Option<FileFilter> {
     let f = FileFilter::new();
-    f.set_name(Some("Tables de cheats ouvertes (.ct, .json)"));
+    f.set_name(Some("Tables de cheats ouvertes (.ct, .pct, .gct, .json)"));
     f.add_pattern("*.ct");
     f.add_pattern("*.CT");
+    f.add_pattern("*.pct");
+    f.add_pattern("*.gct");
     f.add_pattern("*.json");
     Some(f)
+}
+
+/// Lien vivant entre une ligne mémoire affichée et le lecteur périodique `/proc/<pid>/mem`.
+struct LiveEntryBinding {
+    entry: CheatEntry,
+    meta_lbl: Label,
+    base_summary: String,
+    copy_live_btn: Option<Button>,
+    last_live_val: Rc<RefCell<Option<String>>>,
 }
 
 pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
@@ -46,8 +69,8 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
 
     let win = Window::builder()
         .title(format!("Cheats & Modificateurs — {}", game.name))
-        .default_width(760)
-        .default_height(610)
+        .default_width(820)
+        .default_height(680)
         .modal(true)
         .build();
 
@@ -73,11 +96,18 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
     live_state_lbl.set_wrap(true);
 
     let live_pid: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
-    let update_live_banner = {
+    let live_bindings: Rc<RefCell<Vec<LiveEntryBinding>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let update_live_banner_and_values = {
         let root_c = ctx.root.clone();
         let exe_c = game.exe.clone();
+        let exe_name = game
+            .exe
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned());
         let lbl = live_state_lbl.clone();
         let pid_cell = live_pid.clone();
+        let bindings = live_bindings.clone();
         let ac = sum0.anticheat;
         Rc::new(move || {
             if let Some(ac_name) = ac {
@@ -91,17 +121,46 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
             if let Some(pid) = crate::prefix::find_game_pid(&pfx, &exe_c) {
                 pid_cell.set(Some(pid));
                 lbl.set_label(&format!(
-                    "● Jeu en cours d'exécution (PID {pid}) — toute activation ou modification ci-dessous s'applique en direct !"
+                    "● Jeu en cours d'exécution (PID {pid}) — valeurs lues en direct et modifications appliquées instantanément !"
                 ));
+
+                let b_list = bindings.borrow();
+                if !b_list.is_empty() {
+                    let entries: Vec<CheatEntry> = b_list.iter().map(|b| b.entry.clone()).collect();
+                    let live_map =
+                        cheats::read_entries_live_values(pid, exe_name.as_deref(), &entries);
+                    for b in b_list.iter() {
+                        if let Some(val) = live_map.get(&b.entry.id) {
+                            b.meta_lbl
+                                .set_label(&format!("{}  •  En jeu : {val}", b.base_summary));
+                            *b.last_live_val.borrow_mut() = Some(val.clone());
+                            if let Some(ref btn) = b.copy_live_btn {
+                                btn.set_visible(true);
+                                btn.set_tooltip_text(Some(&format!(
+                                    "Copier la valeur actuelle en jeu ({val}) dans le champ"
+                                )));
+                            }
+                        }
+                    }
+                }
             } else {
-                pid_cell.set(None);
+                let was_running = pid_cell.replace(None).is_some();
                 lbl.set_label(
                     "⏸ Jeu arrêté — cochez vos cheats maintenant : ils s'activeront dès le lancement (et restent pilotables en plein jeu).",
                 );
+                if was_running {
+                    for b in bindings.borrow().iter() {
+                        b.meta_lbl.set_label(&b.base_summary);
+                        *b.last_live_val.borrow_mut() = None;
+                        if let Some(ref btn) = b.copy_live_btn {
+                            btn.set_visible(false);
+                        }
+                    }
+                }
             }
         })
     };
-    update_live_banner();
+    update_live_banner_and_values();
 
     live_card.append(&engine_lbl);
     live_card.append(&live_state_lbl);
@@ -109,7 +168,7 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
 
     {
         let w_weak = win.downgrade();
-        let upd = update_live_banner;
+        let upd = update_live_banner_and_values.clone();
         gtk4::glib::timeout_add_local(Duration::from_millis(1500), move || {
             if w_weak.upgrade().is_none() {
                 return gtk4::glib::ControlFlow::Break;
@@ -124,7 +183,7 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
     feedback_lbl.set_wrap(true);
     feedback_lbl.add_css_class("dim-label");
 
-    // --- Section 1 : Module moteur open-source (RE-UE4SS / BepInEx+UnityExplorer / Lua) ---
+    // --- Section 1 : Module moteur open-source (RE-UE4SS / BepInEx+UnityExplorer / Snowdrop / Scripts) ---
     let unlocker_sw_opt: Rc<RefCell<Option<Switch>>> = Rc::new(RefCell::new(None));
     let deploy_engine_async: Rc<dyn Fn()> = {
         let c = ctx.clone();
@@ -132,7 +191,7 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
         let fb = feedback_lbl.clone();
         let eng = sum0.engine;
         Rc::new(move || {
-            if !eng.supports_unlocker() || eng == GameEngine::SupergiantLua {
+            if !eng.supports_unlocker() || eng.is_local_script_or_cli_hook() {
                 return;
             }
             fb.set_label(
@@ -210,7 +269,7 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
             let deploy_fn = deploy_engine_async.clone();
             move |sw, active| {
                 sw.set_state(active);
-                {
+                let g_snap = {
                     let mut g_mut = cg.borrow_mut();
                     g_mut.use_engine_unlocker = active;
                     if !active {
@@ -226,11 +285,13 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
                         slot.enabled_cheats = g_mut.enabled_cheats.clone();
                     }
                     let _ = gb.save(&c.root);
-                }
+                    g_mut.clone()
+                };
+                cheats::sync_live_session_for_game(&c.root, &g_snap);
                 c.refresh();
 
                 if active {
-                    u_sub_c.set_label("✓ Activé — déploiement du module open-source…");
+                    u_sub_c.set_label("✓ Activé — synchronisation du module open-source…");
                     deploy_fn();
                 } else {
                     let removed = cheats::remove_deployed_unlocker(&cg.borrow().exe).unwrap_or(0);
@@ -248,21 +309,24 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
         root_box.append(&unlocker_card);
     }
 
-    // --- Section 2 : Barre d'actions & liste unifiée (Cheats intégrés + Tables .CT/.json) ---
+    // --- Section 2 : Barre d'actions & recherche consolidée multi-sources ---
     let bar_row = GtkBox::new(Orientation::Horizontal, 8);
     let sec_title = Label::new(Some("Cheats activables (avant ou pendant le jeu) :"));
     sec_title.set_xalign(0.0);
     sec_title.set_hexpand(true);
     sec_title.add_css_class("heading");
 
-    let gh_btn = Button::with_label("🌐 Chercher table .CT (GitHub)");
-    let import_btn = Button::with_label("📂 Importer .CT / .json…");
+    let gh_btn = Button::with_label("🌐 Chercher tables .CT / .pct");
+    gh_btn.set_tooltip_text(Some(
+        "Recherche consolidée dans 26 dépôts communautaires (> 20 000 tables), GitHub Releases et Archive.org",
+    ));
+    let import_btn = Button::with_label("📂 Importer .CT / .pct / .json…");
     bar_row.append(&sec_title);
     bar_row.append(&gh_btn);
     bar_row.append(&import_btn);
     root_box.append(&bar_row);
 
-    // Panneau de recherche GitHub interactif (9 dépôts, barre de filtre libre)
+    // Panneau de recherche multi-sources interactif
     let gh_panel = GtkBox::new(Orientation::Vertical, 6);
     gh_panel.set_visible(false);
     gh_panel.add_css_class("deps-card");
@@ -270,7 +334,9 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
     let gh_query_entry = Entry::new();
     gh_query_entry.set_hexpand(true);
     gh_query_entry.set_text(&game.name);
-    gh_query_entry.set_placeholder_text(Some("Titre du jeu ou mot-clé (ex : ff7, hogwarts, drg)…"));
+    gh_query_entry.set_placeholder_text(Some(
+        "Titre du jeu, binaire ou mot-clé (ex : ff7, hogwarts, sandfall, cult of the lamb)…",
+    ));
     let gh_go_btn = Button::with_label("🔎 Chercher");
     gh_go_btn.add_css_class("suggested-action");
     let gh_hide_btn = Button::with_label("✕");
@@ -287,30 +353,52 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
         move |_| gp.set_visible(false)
     });
 
+    // Barre de filtrage instantané des pointeurs locaux (affichée automatiquement si > 8 entrées)
+    let filter_entry = SearchEntry::new();
+    filter_entry.set_placeholder_text(Some(
+        "Filtrer les pointeurs & catégories de la table (ex : health, gold, xp, mana, speed)…",
+    ));
+    filter_entry.set_visible(false);
+    root_box.append(&filter_entry);
+
     let entries_vbox = GtkBox::new(Orientation::Vertical, 6);
+    entries_vbox.set_margin_end(6);
     let scroll = ScrolledWindow::new();
+    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_vexpand(true);
-    scroll.set_min_content_height(195);
+    scroll.set_min_content_height(260);
     scroll.set_child(Some(&entries_vbox));
     root_box.append(&scroll);
 
+    let rebuild_holder: RebuildCallbackSlot = Rc::new(RefCell::new(None));
+
     let rebuild_entries: Rc<dyn Fn()> = {
         let ev = entries_vbox;
+        let fe = filter_entry.clone();
         let c = ctx.clone();
         let cg = current_game.clone();
         let fb = feedback_lbl.clone();
         let usw = unlocker_sw_opt;
         let deploy_fn = deploy_engine_async;
+        let bindings = live_bindings;
+        let upd_live = update_live_banner_and_values;
+        let reb_hold = rebuild_holder.clone();
         let locked = sum0.anticheat.is_some();
         let eng = sum0.engine;
         Rc::new(move || {
             while let Some(ch) = ev.first_child() {
                 ev.remove(&ch);
             }
+            bindings.borrow_mut().clear();
+
             let exe = cg.borrow().exe.clone();
             let builtins = cheats::builtin_entries_for_engine(eng);
-            let local_entries = cheats::load_all_local_entries(&c.root, &exe);
+            let local_tables = cheats::load_local_tables(&c.root, &exe);
             let overrides = cheats::load_value_overrides(&c.root, &exe);
+
+            let total_local_entries: usize = local_tables.iter().map(|t| t.entries.len()).sum();
+            fe.set_visible(total_local_entries > 8);
+            let needle = fe.text().trim().to_lowercase();
 
             let rctx = EntryRowCtx {
                 ctx: &c,
@@ -320,6 +408,7 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
                 feedback: &fb,
                 unlocker_sw: &usw,
                 deploy_engine: &deploy_fn,
+                live_bindings: &bindings,
             };
 
             if !builtins.is_empty() {
@@ -331,23 +420,76 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
                 cap.add_css_class("field-caption");
                 ev.append(&cap);
                 for entry in &builtins {
-                    ev.append(&build_cheat_entry_row(entry, &rctx));
+                    ev.append(&build_cheat_entry_row(entry, false, &rctx));
                 }
             }
 
-            if !local_entries.is_empty() {
-                let cap = Label::new(Some("📋 Tables .CT / .json & adresses personnalisées :"));
+            if !local_tables.is_empty() {
+                let cap = Label::new(Some(
+                    "📋 Tables .CT / .pct / .json & pointeurs interprétés :",
+                ));
                 cap.set_xalign(0.0);
-                cap.set_margin_top(6);
+                cap.set_margin_top(8);
                 cap.add_css_class("field-caption");
                 ev.append(&cap);
-                for entry in &local_entries {
-                    ev.append(&build_cheat_entry_row(entry, &rctx));
+
+                for tbl in &local_tables {
+                    if tbl.entries.is_empty() {
+                        ev.append(&build_unsupported_table_card(tbl, &c, &cg, &fb, &reb_hold));
+                        continue;
+                    }
+
+                    // Regroupe les pointeurs par catégorie de 1er niveau (`group_path[0]`)
+                    let mut groups: Vec<(String, Vec<&CheatEntry>)> = Vec::new();
+                    for entry in &tbl.entries {
+                        if !needle.is_empty() && !entry_matches_filter(entry, &needle) {
+                            continue;
+                        }
+                        let cat = entry
+                            .group_path
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| tbl.title.clone());
+                        if let Some((_, list)) = groups.iter_mut().find(|(k, _)| k == &cat) {
+                            list.push(entry);
+                        } else {
+                            groups.push((cat, vec![entry]));
+                        }
+                    }
+
+                    let use_expanders = groups.len() > 1 || tbl.entries.len() > 6;
+                    for (idx, (cat_name, list)) in groups.into_iter().enumerate() {
+                        if !use_expanders {
+                            for entry in list {
+                                ev.append(&build_cheat_entry_row(entry, false, &rctx));
+                            }
+                            continue;
+                        }
+                        let active_in_cat = list
+                            .iter()
+                            .filter(|e| cg.borrow().enabled_cheats.iter().any(|id| id == &e.id))
+                            .count();
+                        let header = if active_in_cat > 0 {
+                            format!("📂 {cat_name}  ({active_in_cat} actif(s) / {})", list.len())
+                        } else {
+                            format!("📂 {cat_name}  ({})", list.len())
+                        };
+                        let exp = Expander::new(Some(&header));
+                        exp.set_expanded(!needle.is_empty() || active_in_cat > 0 || idx < 2);
+                        let cat_vbox = GtkBox::new(Orientation::Vertical, 5);
+                        cat_vbox.set_margin_top(4);
+                        cat_vbox.set_margin_start(10);
+                        for entry in list {
+                            cat_vbox.append(&build_cheat_entry_row(entry, true, &rctx));
+                        }
+                        exp.set_child(Some(&cat_vbox));
+                        ev.append(&exp);
+                    }
                 }
             } else if builtins.is_empty() {
                 let empty = Label::new(Some(
-                    "Ce jeu utilise un moteur propriétaire personnalisé (ni Unreal Engine, ni Unity).\n\
-• Cliquez sur « 🌐 Chercher table .CT (GitHub) » ou « 📂 Importer .CT / .json… » si vous avez une table ;\n\
+                    "Ce jeu utilise un moteur propriétaire personnalisé.\n\
+• Cliquez sur « 🌐 Chercher tables .CT / .pct » (26 dépôts indexés + GitHub Releases + Archive.org) ou « 📂 Importer .CT / .pct / .json… » ;\n\
 • Ou lancez le jeu et ouvrez le « 🔬 Scanner mémoire temps réel » ci-dessous pour trouver et figer votre Or, vos PV ou vos Munitions en quelques secondes !",
                 ));
                 empty.set_xalign(0.0);
@@ -357,9 +499,17 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
                 empty.set_margin_bottom(10);
                 ev.append(&empty);
             }
+
+            upd_live();
         })
     };
+    *rebuild_holder.borrow_mut() = Some(rebuild_entries.clone());
     rebuild_entries();
+
+    filter_entry.connect_search_changed({
+        let reb = rebuild_entries.clone();
+        move |_| reb()
+    });
 
     import_btn.connect_clicked({
         let w = win.clone();
@@ -369,7 +519,7 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
         let fb = feedback_lbl.clone();
         move |_| {
             let fd = FileDialog::new();
-            fd.set_title("Importer une table .CT ou .json");
+            fd.set_title("Importer une table .CT, .pct, .gct ou .json");
             fd.set_default_filter(ct_json_filter().as_ref());
             let c2 = c.clone();
             let cg2 = cg.clone();
@@ -387,11 +537,11 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
                             Ok((_dst, count, adv)) => {
                                 if count > 0 {
                                     fb2.set_label(&format!(
-                                        "✓ Table importée : {count} cheat(s) direct(s) ajouté(s)."
+                                        "✓ Table importée : {count} pointeur(s) / patch(s) interprété(s)."
                                     ));
                                 } else {
                                     fb2.set_label(&format!(
-                                        "ℹ Table enregistrée ({adv} script(s) Auto-Assembler x86_64 avancés détectés — privilégiez les cheats moteurs intégrés ci-dessus ou le scanner mémoire live)."
+                                        "ℹ Table analysée : {adv} script(s) d'allocation dynamique Cheat Engine Windows détecté(s) — voir l'explication ci-dessous."
                                     ));
                                 }
                                 reb2();
@@ -423,9 +573,10 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
             let wait_row = GtkBox::new(Orientation::Horizontal, 8);
             let sp = Spinner::new();
             sp.start();
-            let wl = Label::new(Some(
-                "Indexation des 9 dépôts GitHub open-source (~6 500 tables .CT)…",
-            ));
+            let wl = Label::new(Some(&format!(
+                "Recherche multi-sources ({} dépôts GitHub + GitLab + Releases .zip/.ct + Archive.org)…",
+                cheats::OPEN_CT_REPOS.len()
+            )));
             wl.set_xalign(0.0);
             wait_row.append(&sp);
             wait_row.append(&wl);
@@ -521,18 +672,120 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
     win
 }
 
+fn entry_matches_filter(entry: &CheatEntry, needle_low: &str) -> bool {
+    entry.description.to_lowercase().contains(needle_low)
+        || entry.short_label.to_lowercase().contains(needle_low)
+        || entry
+            .group_path
+            .iter()
+            .any(|g| g.to_lowercase().contains(needle_low))
+        || entry
+            .comment
+            .as_deref()
+            .is_some_and(|c| c.to_lowercase().contains(needle_low))
+        || entry
+            .target_summary()
+            .is_some_and(|s| s.to_lowercase().contains(needle_low))
+}
+
+fn build_unsupported_table_card(
+    tbl: &CheatTable,
+    ctx: &UiCtx,
+    current_game: &Rc<RefCell<Game>>,
+    feedback: &Label,
+    rebuild_holder: &RebuildCallbackSlot,
+) -> GtkBox {
+    let card = GtkBox::new(Orientation::Horizontal, 10);
+    card.add_css_class("deps-card");
+
+    let vbox = GtkBox::new(Orientation::Vertical, 4);
+    vbox.set_hexpand(true);
+    let title = Label::new(Some(&format!(
+        "ℹ Table « {} » — scripts dynamiques Cheat Engine Windows uniquement",
+        tbl.title
+    )));
+    title.set_xalign(0.0);
+    title.add_css_class("heading");
+
+    let detail = Label::new(Some(&format!(
+        "Cette table ne contient pas de pointeurs mémoire directs ({} script(s) d'injection `alloc` et {} sous-entrée(s) sur symboles dynamiques `registersymbol` ignorés pour éviter d'afficher des pointeurs orphelins).\n\
+💡 Utilisez les « ✨ Cheats intégrés » ci-dessus, cherchez une autre table via « 🌐 Chercher tables .CT / .pct », ou utilisez le « 🔬 Scanner mémoire temps réel ».",
+        tbl.advanced_scripts_skipped, tbl.symbolic_entries_skipped
+    )));
+    detail.set_xalign(0.0);
+    detail.set_wrap(true);
+    detail.add_css_class("dim-label");
+
+    vbox.append(&title);
+    vbox.append(&detail);
+
+    let rm_btn = Button::with_label("🗑 Retirer");
+    rm_btn.set_valign(Align::Center);
+    rm_btn.set_tooltip_text(Some("Supprimer cette table du dossier cheats du jeu"));
+    rm_btn.connect_clicked({
+        let c = ctx.clone();
+        let cg = current_game.clone();
+        let src = tbl.source.clone();
+        let fb = feedback.clone();
+        let reb_h = rebuild_holder.clone();
+        move |_| {
+            let exe = cg.borrow().exe.clone();
+            match cheats::remove_local_table(&c.root, &exe, &src) {
+                Ok(()) => {
+                    fb.set_label(&format!("✓ Table « {src} » retirée."));
+                    if let Some(ref reb) = *reb_h.borrow() {
+                        reb();
+                    }
+                    c.refresh();
+                }
+                Err(e) => fb.set_label(&format!("⚠ Suppression impossible : {e:#}")),
+            }
+        }
+    });
+
+    card.append(&vbox);
+    card.append(&rm_btn);
+    card
+}
+
 struct EntryRowCtx<'a> {
     ctx: &'a UiCtx,
     current_game: &'a Rc<RefCell<Game>>,
-    overrides: &'a std::collections::HashMap<String, String>,
+    overrides: &'a HashMap<String, String>,
     locked: bool,
     feedback: &'a Label,
     unlocker_sw: &'a Rc<RefCell<Option<Switch>>>,
     deploy_engine: &'a Rc<dyn Fn()>,
+    live_bindings: &'a Rc<RefCell<Vec<LiveEntryBinding>>>,
 }
 
-fn build_cheat_entry_row(entry: &CheatEntry, rctx: &EntryRowCtx<'_>) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, 8);
+fn display_label_for_entry(entry: &CheatEntry, inside_category_expander: bool) -> String {
+    if inside_category_expander && entry.group_path.len() >= 2 {
+        format!(
+            "{} ▸ {}",
+            entry.group_path[1..].join(" ▸ "),
+            if entry.short_label.is_empty() {
+                &entry.description
+            } else {
+                &entry.short_label
+            }
+        )
+    } else if inside_category_expander
+        && entry.group_path.len() == 1
+        && !entry.short_label.is_empty()
+    {
+        entry.short_label.clone()
+    } else {
+        entry.description.clone()
+    }
+}
+
+fn build_cheat_entry_row(
+    entry: &CheatEntry,
+    inside_category_expander: bool,
+    rctx: &EntryRowCtx<'_>,
+) -> GtkBox {
+    let row = GtkBox::new(Orientation::Horizontal, 10);
     row.add_css_class("deps-card");
 
     let badge = Label::new(Some(entry.kind_badge()));
@@ -542,51 +795,154 @@ fn build_cheat_entry_row(entry: &CheatEntry, rctx: &EntryRowCtx<'_>) -> GtkBox {
         "list-meta-pill-cheats"
     });
     badge.set_valign(Align::Center);
-
-    let desc = Label::new(Some(&entry.description));
-    desc.set_xalign(0.0);
-    desc.set_hexpand(true);
-    desc.set_wrap(true);
-    desc.set_valign(Align::Center);
-
     row.append(&badge);
-    row.append(&desc);
 
-    if let (Some(vtype), Some(def_val)) = (entry.value_type(), entry.default_value()) {
-        let val_entry = Entry::new();
-        val_entry.set_width_chars(8);
-        val_entry.set_max_width_chars(12);
-        val_entry.set_valign(Align::Center);
-        val_entry.set_tooltip_text(Some(&format!(
-            "Valeur cible ({}) — appuyez sur Entrée pour appliquer",
-            vtype.short_label()
-        )));
-        let init_val = rctx
-            .overrides
-            .get(&entry.id)
-            .map(String::as_str)
-            .unwrap_or(def_val);
-        val_entry.set_text(init_val);
-        val_entry.set_sensitive(!rctx.locked);
+    // Colonne centrale : Titre hiérarchique + commentaire éventuel (ligne 1) & chaîne mémoire + valeur live (ligne 2)
+    let center_vbox = GtkBox::new(Orientation::Vertical, 2);
+    center_vbox.set_hexpand(true);
+    center_vbox.set_valign(Align::Center);
 
-        val_entry.connect_activate({
-            let c = rctx.ctx.clone();
-            let cg = rctx.current_game.clone();
-            let eid = entry.id.clone();
-            let fb = rctx.feedback.clone();
-            move |e| {
-                let txt = e.text().trim().to_string();
-                if let Err(err) = vtype.parse_to_le_bytes(&txt) {
-                    fb.set_label(&format!("⚠ Valeur invalide : {err}"));
-                    return;
+    let title_str = display_label_for_entry(entry, inside_category_expander);
+    let desc_text = if entry.comment.is_some() {
+        format!("{title_str}  ℹ")
+    } else {
+        title_str
+    };
+    let desc = Label::new(Some(&desc_text));
+    desc.set_xalign(0.0);
+    desc.set_wrap(true);
+    if let Some(ref cmt) = entry.comment {
+        desc.set_tooltip_text(Some(cmt));
+    }
+    center_vbox.append(&desc);
+
+    let mut copy_live_btn_for_binding: Option<Button> = None;
+    let last_live_val: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let mut meta_lbl_for_binding: Option<(Label, String)> = None;
+
+    if let Some(summary) = entry.target_summary() {
+        let meta = Label::new(Some(&summary));
+        meta.set_xalign(0.0);
+        meta.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        meta.add_css_class("dim-label");
+        meta.add_css_class("monospace");
+        meta.set_tooltip_text(Some(&summary));
+        center_vbox.append(&meta);
+        meta_lbl_for_binding = Some((meta, summary));
+    }
+
+    row.append(&center_vbox);
+
+    // Contrôle de valeur sémantique à droite : BooleanToggle / DropDown / TextEntry
+    match &entry.control {
+        CheatUiControl::BooleanToggle {
+            off_value: _,
+            on_value,
+        } => {
+            // Pour un pointeur booléen (0/1), pas de champ `999` : le switch pilote directement `on_value`
+            if !cheats::is_builtin_id(&entry.id) && entry.value_type().is_some() {
+                let exe = rctx.current_game.borrow().exe.clone();
+                if !rctx.overrides.contains_key(&entry.id) {
+                    let _ = cheats::save_value_override(&rctx.ctx.root, &exe, &entry.id, on_value);
                 }
-                let g_snap = cg.borrow().clone();
-                let _ = cheats::save_value_override(&c.root, &g_snap.exe, &eid, &txt);
-                cheats::sync_live_session_for_game(&c.root, &g_snap);
-                fb.set_label(&format!("✓ Valeur cible mise à jour ({txt})."));
             }
+        }
+        CheatUiControl::DropDown { options, .. } if !options.is_empty() => {
+            let dd = build_dropdown_control(entry, options, rctx);
+            row.append(&dd);
+        }
+        _ => {
+            if let (Some(vtype), Some(def_val)) = (entry.value_type(), entry.default_value()) {
+                let val_entry = Entry::new();
+                val_entry.set_width_chars(8);
+                val_entry.set_max_width_chars(12);
+                val_entry.set_valign(Align::Center);
+                val_entry.set_tooltip_text(Some(&format!(
+                    "Valeur cible ({}) — validée automatiquement sur Entrée ou sortie du champ",
+                    vtype.short_label()
+                )));
+                let init_val = rctx
+                    .overrides
+                    .get(&entry.id)
+                    .map(String::as_str)
+                    .unwrap_or(def_val);
+                val_entry.set_text(init_val);
+                val_entry.set_sensitive(!rctx.locked);
+
+                if !cheats::is_builtin_id(&entry.id) {
+                    let copy_btn = Button::with_label("📥");
+                    copy_btn.set_valign(Align::Center);
+                    copy_btn.set_visible(false);
+                    copy_btn.connect_clicked({
+                        let ve = val_entry.clone();
+                        let lv = last_live_val.clone();
+                        move |_| {
+                            if let Some(ref cur) = *lv.borrow() {
+                                ve.set_text(cur);
+                                ve.emit_activate();
+                            }
+                        }
+                    });
+                    row.append(&copy_btn);
+                    copy_live_btn_for_binding = Some(copy_btn);
+                }
+
+                let commit_val: EntryCommitFn = {
+                    let c = rctx.ctx.clone();
+                    let cg = rctx.current_game.clone();
+                    let eid = entry.id.clone();
+                    let fb = rctx.feedback.clone();
+                    Rc::new(move |e: &Entry, explicit: bool| {
+                        let txt = e.text().trim().to_string();
+                        if txt.is_empty() {
+                            return;
+                        }
+                        if let Err(err) = vtype.parse_to_le_bytes(&txt) {
+                            if explicit {
+                                fb.set_label(&format!("⚠ Valeur invalide : {err}"));
+                            }
+                            return;
+                        }
+                        let g_snap = cg.borrow().clone();
+                        let _ = cheats::save_value_override(&c.root, &g_snap.exe, &eid, &txt);
+                        cheats::sync_live_session_for_game(&c.root, &g_snap);
+                        if explicit {
+                            fb.set_label(&format!("✓ Valeur cible enregistrée ({txt})."));
+                        }
+                    })
+                };
+
+                val_entry.connect_activate({
+                    let commit = commit_val.clone();
+                    move |e| commit(e, true)
+                });
+
+                let focus_ctrl = EventControllerFocus::new();
+                focus_ctrl.connect_leave({
+                    let ve = val_entry.clone();
+                    let commit = commit_val;
+                    move |_| commit(&ve, false)
+                });
+                val_entry.add_controller(focus_ctrl);
+
+                row.append(&val_entry);
+            }
+        }
+    }
+
+    if let Some((meta_lbl, base_summary)) = meta_lbl_for_binding
+        && matches!(
+            entry.target,
+            CheatTarget::PointerChain { .. } | CheatTarget::AbsoluteAddr { .. }
+        )
+    {
+        rctx.live_bindings.borrow_mut().push(LiveEntryBinding {
+            entry: entry.clone(),
+            meta_lbl,
+            base_summary,
+            copy_live_btn: copy_live_btn_for_binding,
+            last_live_val,
         });
-        row.append(&val_entry);
     }
 
     let sw = Switch::new();
@@ -605,6 +961,7 @@ fn build_cheat_entry_row(entry: &CheatEntry, rctx: &EntryRowCtx<'_>) -> GtkBox {
         let cg = rctx.current_game.clone();
         let eid = entry.id.clone();
         let edesc = entry.description.clone();
+        let ctrl = entry.control.clone();
         let fb = rctx.feedback.clone();
         let usw = rctx.unlocker_sw.clone();
         let deploy_fn = rctx.deploy_engine.clone();
@@ -617,6 +974,11 @@ fn build_cheat_entry_row(entry: &CheatEntry, rctx: &EntryRowCtx<'_>) -> GtkBox {
                 if active {
                     if !gm.enabled_cheats.iter().any(|x| x == &eid) {
                         gm.enabled_cheats.push(eid.clone());
+                    }
+                    if let CheatUiControl::BooleanToggle { ref on_value, .. } = ctrl
+                        && !is_builtin
+                    {
+                        let _ = cheats::save_value_override(&c.root, &gm.exe, &eid, on_value);
                     }
                     if is_builtin {
                         if !gm.use_engine_unlocker || !cheats::is_unlocker_deployed(&gm.exe) {
@@ -665,6 +1027,66 @@ fn build_cheat_entry_row(entry: &CheatEntry, rctx: &EntryRowCtx<'_>) -> GtkBox {
     row
 }
 
+fn build_dropdown_control(
+    entry: &CheatEntry,
+    options: &[DropDownOption],
+    rctx: &EntryRowCtx<'_>,
+) -> DropDown {
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| {
+            let raw = if o.label.is_empty() || o.label == o.value {
+                o.value.clone()
+            } else {
+                format!("{} ({})", o.label, o.value)
+            };
+            if raw.chars().count() > 36 {
+                let head: String = raw.chars().take(35).collect();
+                format!("{head}…")
+            } else {
+                raw
+            }
+        })
+        .collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let dd = DropDown::from_strings(&label_refs);
+    dd.set_valign(Align::Center);
+    dd.set_sensitive(!rctx.locked);
+    if options.len() > 10 {
+        dd.set_enable_search(true);
+    }
+
+    let current_val = rctx
+        .overrides
+        .get(&entry.id)
+        .map(String::as_str)
+        .or_else(|| entry.default_value())
+        .unwrap_or_default();
+    if let Some(pos) = options.iter().position(|o| o.value == current_val) {
+        dd.set_selected(pos as u32);
+    }
+
+    let opts_owned: Vec<DropDownOption> = options.to_vec();
+    let c = rctx.ctx.clone();
+    let cg = rctx.current_game.clone();
+    let eid = entry.id.clone();
+    let fb = rctx.feedback.clone();
+    dd.connect_selected_notify(move |d| {
+        let idx = d.selected() as usize;
+        if let Some(opt) = opts_owned.get(idx) {
+            let g_snap = cg.borrow().clone();
+            let _ = cheats::save_value_override(&c.root, &g_snap.exe, &eid, &opt.value);
+            cheats::sync_live_session_for_game(&c.root, &g_snap);
+            fb.set_label(&format!(
+                "✓ Sélection « {} » ({}) enregistrée.",
+                opt.label, opt.value
+            ));
+        }
+    });
+
+    dd
+}
+
 fn populate_github_hits(
     gh_box: &GtkBox,
     res: Result<Vec<RemoteCtHit>, String>,
@@ -678,15 +1100,15 @@ fn populate_github_hits(
     }
     match res {
         Err(e) => {
-            let lbl = Label::new(Some(&format!("⚠ Recherche GitHub indisponible : {e}")));
+            let lbl = Label::new(Some(&format!("⚠ Recherche distante indisponible : {e}")));
             lbl.set_xalign(0.0);
             lbl.set_wrap(true);
             gh_box.append(&lbl);
         }
         Ok(hits) if hits.is_empty() => {
             let lbl = Label::new(Some(
-                "Aucune table .CT trouvée pour ces mots-clés dans les 9 dépôts GitHub indexés.\n\
-💡 Astuce : utilisez directement les « ✨ Cheats intégrés » ci-dessous (actifs sans table .CT sur Unreal Engine, Unity et Hades), essayez un mot-clé court dans le champ ci-dessus, ou ouvrez le « 🔬 Scanner mémoire temps réel » en jeu.",
+                "Aucune table .CT / .pct trouvée pour ces mots-clés dans les 26 dépôts indexés, GitHub Releases ni Archive.org.\n\
+💡 Astuce : utilisez directement les « ✨ Cheats intégrés » ci-dessous, essayez un mot-clé court dans le champ ci-dessus, ou ouvrez le « 🔬 Scanner mémoire temps réel » en jeu.",
             ));
             lbl.set_xalign(0.0);
             lbl.set_wrap(true);
@@ -694,9 +1116,9 @@ fn populate_github_hits(
             gh_box.append(&lbl);
         }
         Ok(hits) => {
-            for hit in hits.into_iter().take(8) {
+            for hit in hits.into_iter().take(10) {
                 let r = GtkBox::new(Orientation::Horizontal, 8);
-                let title = Label::new(Some(&format!("{}  —  {}", hit.title, hit.repo)));
+                let title = Label::new(Some(&format!("{}  —  {}", hit.title, hit.source_badge())));
                 title.set_xalign(0.0);
                 title.set_hexpand(true);
                 title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -712,7 +1134,7 @@ fn populate_github_hits(
                     let fb = feedback.clone();
                     move |b| {
                         b.set_sensitive(false);
-                        fb.set_label(&format!("Téléchargement de « {} »…", h.title));
+                        fb.set_label(&format!("Téléchargement et analyse de « {} »…", h.title));
                         let (tx, rx) = mpsc::channel::<Result<(PathBuf, usize, usize), String>>();
                         let r_th = c.root.clone();
                         let h_th = h.clone();
@@ -733,11 +1155,11 @@ fn populate_github_hits(
                                     b2.set_label("✓ Installée");
                                     if cnt > 0 {
                                         fb2.set_label(&format!(
-                                            "✓ Table GitHub installée ({cnt} entrée(s) mémoire prête(s))."
+                                            "✓ Table installée : {cnt} pointeur(s) / patch(s) mémoire prêt(s) !"
                                         ));
                                     } else {
                                         fb2.set_label(&format!(
-                                            "✓ Table enregistrée dans le dossier cheats du jeu ({adv} script(s) Auto-Assembler x86_64 détectés — utilisez les cheats moteurs intégrés ou le scanner live)."
+                                            "ℹ Table analysée ({adv} script(s) dynamiques Windows ignorés — voir le diagnostic dans la liste ci-dessous)."
                                         ));
                                     }
                                     reb2();
@@ -863,18 +1285,16 @@ fn build_live_scanner_expander(
                     let addr = hit.addr;
                     move |_| {
                         let txt = nv.text().trim().to_string();
-                        let entry = CheatEntry {
-                            id: format!("scan_{addr:x}_{}", slug(&txt)),
-                            description: format!(
-                                "Adresse figée 0x{addr:X} ({})",
-                                vtype.short_label()
-                            ),
-                            target: CheatTarget::AbsoluteAddr {
+                        let entry = CheatEntry::simple(
+                            format!("scan_{addr:x}_{}", slug(&txt)),
+                            format!("Adresse figée 0x{addr:X} ({})", vtype.short_label()),
+                            CheatTarget::AbsoluteAddr {
                                 addr,
+                                offsets: Vec::new(),
                                 value_type: vtype,
                                 default_value: txt,
                             },
-                        };
+                        );
                         let exe = cg2.borrow().exe.clone();
                         if let Err(e) = cheats::save_custom_entry(&c2.root, &exe, entry.clone()) {
                             fb2.set_label(&format!("⚠ Sauvegarde impossible : {e:#}"));

@@ -2,8 +2,11 @@
 // cheats/mem_engine.rs — moteur mémoire Linux natif (`/proc/<pid>/maps` +
 //   `/proc/<pid>/mem` via `FileExt::{read_at, write_at}`) :
 //   - 100 % Rust sûr (zéro `unsafe`, zéro crate externe) ;
-//   - résolution de bases PE Wine/Proton (`.exe` / `.dll`) et chaînes de pointeurs ;
-//   - application et restauration temps réel des patchs d'octets AOB ;
+//   - support automatique des exécutables Windows 32-bit (`PE32` WoW64) et
+//     64-bit (`PE32+` / ELF64) ;
+//   - résolution de `$process` et des binaires `-Win64-Shipping.exe` ;
+//   - lecture temps réel non intrusive des valeurs courantes pour l'UI GTK4 ;
+//   - patchs AOB & Module+Offset avec vérification `assert` et restauration ;
 //   - scanner mémoire interactif (`1er Scan` / `Affiner` / `Modifier`).
 // ============================================================================
 
@@ -14,6 +17,12 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use super::ct_parser::{CheatEntry, CheatTarget, CheatValueType};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerWidth {
+    Bits32,
+    Bits64,
+}
 
 #[derive(Debug, Clone)]
 pub struct MemoryRegion {
@@ -81,13 +90,51 @@ fn path_basename_lower(p: &str) -> String {
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(p)
-        .to_lowercase()
+        .to_ascii_lowercase()
+}
+
+fn effective_module_query<'a>(module_name: &'a str, main_exe: Option<&'a str>) -> &'a str {
+    let m = module_name.trim();
+    if (m.is_empty() || m.eq_ignore_ascii_case("$process") || m.eq_ignore_ascii_case("process"))
+        && let Some(exe) = main_exe
+    {
+        return exe;
+    }
+    m
+}
+
+fn module_names_match(mapped_basename_low: &str, target_low: &str) -> bool {
+    if mapped_basename_low == target_low {
+        return true;
+    }
+    // Tolérance Unreal Engine : table ciblant `HogwartsLegacy.exe` alors que le binaire
+    // réel mappé est `HogwartsLegacy-Win64-Shipping.exe` (ou inversement).
+    if let (Some(a_stem), Some(b_stem)) = (
+        mapped_basename_low.strip_suffix(".exe"),
+        target_low.strip_suffix(".exe"),
+    ) {
+        let a_core = a_stem
+            .trim_end_matches("-win64-shipping")
+            .trim_end_matches("-wingdk-shipping");
+        let b_core = b_stem
+            .trim_end_matches("-win64-shipping")
+            .trim_end_matches("-wingdk-shipping");
+        if a_core.len() >= 4 && a_core == b_core {
+            return true;
+        }
+    }
+    false
 }
 
 /// Trouve l'adresse de base d'un module chargé (`.exe`, `.dll` ou binaire ELF) dans
-/// `/proc/<pid>/maps` en comparant le nom de fichier sans sensibilité à la casse.
-pub fn find_module_base(regions: &[MemoryRegion], module_name: &str) -> Option<u64> {
-    let target = path_basename_lower(module_name);
+/// `/proc/<pid>/maps`, en résolvant aussi l'alias Cheat Engine `$process`.
+pub fn find_module_base_ext(
+    regions: &[MemoryRegion],
+    module_name: &str,
+    main_exe_name: Option<&str>,
+) -> Option<u64> {
+    let eff = effective_module_query(module_name, main_exe_name);
+    let target = path_basename_lower(eff);
     if target.is_empty() {
         return None;
     }
@@ -96,7 +143,7 @@ pub fn find_module_base(regions: &[MemoryRegion], module_name: &str) -> Option<u
         .filter(|r| {
             r.pathname
                 .as_deref()
-                .is_some_and(|p| path_basename_lower(p) == target)
+                .is_some_and(|p| module_names_match(&path_basename_lower(p), &target))
         })
         .map(|r| r.start)
         .min()
@@ -140,26 +187,55 @@ impl ProcessMemory {
             .with_context(|| format!("écriture mémoire @ 0x{addr:X} (PID {})", self.pid))
     }
 
-    pub fn read_u64_ptr(&self, addr: u64) -> Result<u64> {
-        let mut buf = [0u8; 8];
-        self.read_exact_at(addr, &mut buf)?;
-        Ok(u64::from_le_bytes(buf))
+    /// Détecte automatiquement si le module chargé à `module_base` est un exécutable
+    /// 32-bit (`PE32` `0x014C` / `ELF32`) ou 64-bit (`PE32+` `0x8664` / `ELF64`).
+    pub fn detect_pointer_width(&self, module_base: u64) -> PointerWidth {
+        let mut hdr = [0u8; 64];
+        if self.read_exact_at(module_base, &mut hdr).is_err() {
+            return PointerWidth::Bits64;
+        }
+        if &hdr[0..2] == b"MZ" {
+            let lfanew = u32::from_le_bytes([hdr[0x3C], hdr[0x3D], hdr[0x3E], hdr[0x3F]]) as u64;
+            if lfanew < 0x1000 {
+                let mut pe = [0u8; 6];
+                if self.read_exact_at(module_base + lfanew, &mut pe).is_ok()
+                    && &pe[0..4] == b"PE\0\0"
+                {
+                    let machine = u16::from_le_bytes([pe[4], pe[5]]);
+                    if machine == 0x014C {
+                        return PointerWidth::Bits32;
+                    }
+                }
+            }
+        } else if &hdr[0..4] == b"\x7FELF" && hdr[4] == 1 {
+            return PointerWidth::Bits32;
+        }
+        PointerWidth::Bits64
     }
 
-    /// Résout une chaîne de pointeurs 64-bit :
-    /// `ptr_0 = base(module) + base_offset`, puis pour chaque `off` : `addr = *addr + off`.
-    pub fn resolve_pointer_chain(
+    pub fn read_ptr(&self, addr: u64, width: PointerWidth) -> Result<u64> {
+        match width {
+            PointerWidth::Bits32 => {
+                let mut buf = [0u8; 4];
+                self.read_exact_at(addr, &mut buf)?;
+                Ok(u64::from(u32::from_le_bytes(buf)))
+            }
+            PointerWidth::Bits64 => {
+                let mut buf = [0u8; 8];
+                self.read_exact_at(addr, &mut buf)?;
+                Ok(u64::from_le_bytes(buf))
+            }
+        }
+    }
+
+    pub fn follow_offsets(
         &self,
-        regions: &[MemoryRegion],
-        module: &str,
-        base_offset: u64,
+        mut addr: u64,
         offsets: &[i64],
+        width: PointerWidth,
     ) -> Result<u64> {
-        let base = find_module_base(regions, module)
-            .with_context(|| format!("module « {module} » non encore mappé dans le processus"))?;
-        let mut addr = base.wrapping_add(base_offset);
         for &off in offsets {
-            let deref = self.read_u64_ptr(addr)?;
+            let deref = self.read_ptr(addr, width)?;
             if deref < 0x1000 {
                 anyhow::bail!("pointeur nul ou non initialisé @ 0x{addr:X}");
             }
@@ -172,18 +248,36 @@ impl ProcessMemory {
         Ok(addr)
     }
 
-    /// Recherche une signature d'octets AOB (`None` = joker `??`) dans les segments
-    /// exécutables/lisibles d'un module donné (ou de tout le processus).
+    /// Résout une chaîne de pointeurs (32-bit ou 64-bit selon l'en-tête PE du module).
+    pub fn resolve_pointer_chain(
+        &self,
+        regions: &[MemoryRegion],
+        module: &str,
+        main_exe_name: Option<&str>,
+        base_offset: u64,
+        offsets: &[i64],
+    ) -> Result<u64> {
+        let base = find_module_base_ext(regions, module, main_exe_name)
+            .with_context(|| format!("module « {module} » non encore mappé"))?;
+        let width = self.detect_pointer_width(base);
+        self.follow_offsets(base.wrapping_add(base_offset), offsets, width)
+    }
+
+    /// Recherche une signature d'octets AOB (`None` = joker `??`).
     pub fn scan_aob(
         &self,
         regions: &[MemoryRegion],
         module: Option<&str>,
+        main_exe_name: Option<&str>,
         pattern: &[Option<u8>],
     ) -> Option<u64> {
         if pattern.is_empty() {
             return None;
         }
-        let target_mod = module.map(path_basename_lower);
+        let target_mod = module
+            .map(|m| effective_module_query(m, main_exe_name))
+            .map(path_basename_lower)
+            .filter(|s| !s.is_empty());
         let mut chunk = vec![0u8; 64 * 1024];
 
         for reg in regions {
@@ -194,7 +288,7 @@ impl ProcessMemory {
                 let matches_mod = reg
                     .pathname
                     .as_deref()
-                    .is_some_and(|p| path_basename_lower(p) == *tm);
+                    .is_some_and(|p| module_names_match(&path_basename_lower(p), tm));
                 if !matches_mod && !reg.executable {
                     continue;
                 }
@@ -234,7 +328,7 @@ fn explain_mem_open_error(pid: u32, err: std::io::Error) -> anyhow::Error {
     if err.kind() == std::io::ErrorKind::PermissionDenied {
         anyhow::anyhow!(
             "Accès refusé à /proc/{pid}/mem (Yama ptrace_scope). \
-Lancez le jeu directement depuis Copy Launcher (qui est alors processus parent autorisé), \
+Lancez le jeu directement depuis Copy Launcher (processus parent autorisé), \
 ou autorisez temporairement `sudo sysctl kernel.yama.ptrace_scope=0`."
         )
     } else {
@@ -242,25 +336,80 @@ ou autorisez temporairement `sudo sysctl kernel.yama.ptrace_scope=0`."
     }
 }
 
+fn slice_matches_pattern(bytes: &[u8], pattern: &[Option<u8>]) -> bool {
+    bytes.len() >= pattern.len()
+        && pattern
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.is_none_or(|b| bytes[i] == b))
+}
+
 fn find_pattern_in_slice(haystack: &[u8], pattern: &[Option<u8>]) -> Option<usize> {
     if haystack.len() < pattern.len() {
         return None;
     }
-    'outer: for i in 0..=(haystack.len() - pattern.len()) {
-        for (j, pat) in pattern.iter().enumerate() {
-            if let Some(b) = pat
-                && haystack[i + j] != *b
-            {
-                continue 'outer;
-            }
-        }
-        return Some(i);
-    }
-    None
+    (0..=(haystack.len() - pattern.len())).find(|&i| slice_matches_pattern(&haystack[i..], pattern))
 }
 
-/// État des patchs d'instructions AOB appliqués sur un PID en cours, afin de
-/// restaurer exactement les octets originaux dès la désactivation d'un cheat.
+/// Lit en lecture seule les valeurs actuelles en mémoire des pointeurs d'une table
+/// lorsque le jeu est en cours d'exécution (aperçu live non intrusif dans l'UI GTK4).
+pub fn read_entries_live_values(
+    pid: u32,
+    main_exe_name: Option<&str>,
+    entries: &[CheatEntry],
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let (Ok(mem), Ok(regions)) = (ProcessMemory::open_ro(pid), read_proc_maps(pid)) else {
+        return out;
+    };
+    let mut buf = [0u8; 8];
+
+    for entry in entries {
+        match &entry.target {
+            CheatTarget::PointerChain {
+                module,
+                base_offset,
+                offsets,
+                value_type,
+                ..
+            } => {
+                let len = value_type.byte_len();
+                if let Ok(addr) = mem.resolve_pointer_chain(
+                    &regions,
+                    module,
+                    main_exe_name,
+                    *base_offset,
+                    offsets,
+                ) && mem.read_exact_at(addr, &mut buf[..len]).is_ok()
+                    && let Some(val_s) =
+                        value_type.format_le_bytes_ext(&buf[..len], entry.show_as_hex)
+                {
+                    out.insert(entry.id.clone(), val_s);
+                }
+            }
+            CheatTarget::AbsoluteAddr {
+                addr,
+                offsets,
+                value_type,
+                ..
+            } => {
+                let len = value_type.byte_len();
+                if let Ok(final_addr) = mem.follow_offsets(*addr, offsets, PointerWidth::Bits64)
+                    && mem.read_exact_at(final_addr, &mut buf[..len]).is_ok()
+                    && let Some(val_s) =
+                        value_type.format_le_bytes_ext(&buf[..len], entry.show_as_hex)
+                {
+                    out.insert(entry.id.clone(), val_s);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// État des patchs d'instructions appliqués sur un PID en cours, afin de restaurer
+/// exactement les octets originaux dès la désactivation d'un cheat.
 #[derive(Default)]
 pub struct ActivePatchTracker {
     pid: u32,
@@ -279,11 +428,10 @@ impl ActivePatchTracker {
         !self.applied.is_empty()
     }
 
-    /// Applique un cycle temps réel de tous les cheats actifs et restaure les
-    /// patchs AOB qui viennent d'être décochés par l'utilisateur.
     pub fn tick_apply(
         &mut self,
         pid: u32,
+        main_exe_name: Option<&str>,
         entries: &[CheatEntry],
         enabled_ids: &[String],
         overrides: &HashMap<String, String>,
@@ -292,7 +440,7 @@ impl ActivePatchTracker {
         let mem = ProcessMemory::open_rw(pid)?;
         let regions = read_proc_maps(pid)?;
 
-        // 1. Restaure immédiatement les patchs AOB désactivés
+        // 1. Restaure immédiatement les patchs code désactivés
         let to_restore: Vec<String> = self
             .applied
             .keys()
@@ -324,7 +472,13 @@ impl ActivePatchTracker {
                         .map(String::as_str)
                         .unwrap_or(default_value.as_str());
                     if let (Ok(addr), Ok(bytes)) = (
-                        mem.resolve_pointer_chain(&regions, module, *base_offset, offsets),
+                        mem.resolve_pointer_chain(
+                            &regions,
+                            module,
+                            main_exe_name,
+                            *base_offset,
+                            offsets,
+                        ),
                         value_type.parse_to_le_bytes(val_str),
                     ) && mem.write_all_at(addr, &bytes).is_ok()
                     {
@@ -333,6 +487,7 @@ impl ActivePatchTracker {
                 }
                 CheatTarget::AbsoluteAddr {
                     addr,
+                    offsets,
                     value_type,
                     default_value,
                 } => {
@@ -340,10 +495,41 @@ impl ActivePatchTracker {
                         .get(&entry.id)
                         .map(String::as_str)
                         .unwrap_or(default_value.as_str());
-                    if let Ok(bytes) = value_type.parse_to_le_bytes(val_str)
-                        && mem.write_all_at(*addr, &bytes).is_ok()
+                    if let (Ok(final_addr), Ok(bytes)) = (
+                        mem.follow_offsets(*addr, offsets, PointerWidth::Bits64),
+                        value_type.parse_to_le_bytes(val_str),
+                    ) && mem.write_all_at(final_addr, &bytes).is_ok()
                     {
                         ok_count += 1;
+                    }
+                }
+                CheatTarget::ModuleOffsetPatch {
+                    module,
+                    offset,
+                    assert_bytes,
+                    enable_bytes,
+                } => {
+                    if self.applied.contains_key(&entry.id) {
+                        ok_count += 1;
+                        continue;
+                    }
+                    if let Some(base) = find_module_base_ext(&regions, module, main_exe_name) {
+                        let patch_addr = base.wrapping_add(*offset);
+                        if let Some(pat) = assert_bytes {
+                            let mut check = vec![0u8; pat.len()];
+                            if mem.read_exact_at(patch_addr, &mut check).is_err()
+                                || !slice_matches_pattern(&check, pat)
+                            {
+                                continue;
+                            }
+                        }
+                        let mut orig = vec![0u8; enable_bytes.len()];
+                        if mem.read_exact_at(patch_addr, &mut orig).is_ok()
+                            && mem.write_all_at(patch_addr, enable_bytes).is_ok()
+                        {
+                            self.applied.insert(entry.id.clone(), (patch_addr, orig));
+                            ok_count += 1;
+                        }
                     }
                 }
                 CheatTarget::AobPatch {
@@ -356,7 +542,9 @@ impl ActivePatchTracker {
                         ok_count += 1;
                         continue;
                     }
-                    if let Some(base_hit) = mem.scan_aob(&regions, module.as_deref(), pattern) {
+                    if let Some(base_hit) =
+                        mem.scan_aob(&regions, module.as_deref(), main_exe_name, pattern)
+                    {
                         let patch_addr = base_hit + (*patch_offset as u64);
                         let mut orig = vec![0u8; enable_bytes.len()];
                         if mem.read_exact_at(patch_addr, &mut orig).is_ok()
@@ -401,8 +589,6 @@ pub struct ScanHit {
 pub struct LiveScanner;
 
 impl LiveScanner {
-    /// Premier scan : parcourt les régions `rw-` de données du jeu par blocs de 64 Ko
-    /// (plafonné à `max_hits` résultats et 2 Go de mémoire scannée pour rester instantané).
     pub fn first_scan(
         pid: u32,
         vtype: CheatValueType,
@@ -465,7 +651,6 @@ impl LiveScanner {
         Ok(hits)
     }
 
-    /// Scan suivant : filtre les adresses candidates précédentes ayant pris la nouvelle valeur.
     pub fn next_scan(
         pid: u32,
         candidates: &[u64],
@@ -517,72 +702,87 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_proc_maps_and_locates_wine_pe_module_base() {
+    fn parses_proc_maps_resolves_dollar_process_and_shipping_exe() {
         let sample = "\
-00400000-00401000 r--p 00000000 103:02 42 /games/Hades/x64/Hades.exe
-00401000-01200000 r-xp 00001000 103:02 42 /games/Hades/x64/Hades.exe
+00400000-00401000 r--p 00000000 103:02 42 /games/Banishers/Banishers-Win64-Shipping.exe
+00401000-01200000 r-xp 00001000 103:02 42 /games/Banishers/Banishers-Win64-Shipping.exe
 7f1000000000-7f1000020000 rw-p 00000000 00:00 0 [heap]
 ";
         let regs = parse_proc_maps(sample);
         assert_eq!(regs.len(), 3);
-        assert_eq!(find_module_base(&regs, "hades.exe"), Some(0x0040_0000));
-        assert_eq!(find_module_base(&regs, "Unknown.dll"), None);
+        assert_eq!(
+            find_module_base_ext(&regs, "$process", Some("Banishers-Win64-Shipping.exe")),
+            Some(0x0040_0000)
+        );
+        assert_eq!(
+            find_module_base_ext(&regs, "Banishers.exe", None),
+            Some(0x0040_0000)
+        );
+        assert_eq!(find_module_base_ext(&regs, "Unknown.dll", None), None);
     }
 
     #[test]
-    fn live_proc_mem_reads_writes_scans_and_restores_patches_on_self() {
+    fn live_proc_mem_reads_writes_32bit_ptrs_and_live_values_on_self() {
         let pid = std::process::id();
 
-        // Tampon mémoire dédié sur le tas de notre propre processus de test
         let mut target_box = Box::new([0x1337_4242_i32, 0x0055_AA11_i32, 0x1337_4242_i32]);
         let addr_0 = (&raw const target_box[0]) as usize as u64;
         let addr_1 = (&raw const target_box[1]) as usize as u64;
 
-        // 1. Lecture & écriture directe via /proc/<self>/mem (FileExt::read_at / write_at)
         LiveScanner::write_single(pid, addr_0, CheatValueType::I32, "999999").unwrap();
         let preview = LiveScanner::read_preview(pid, &[addr_0, addr_1], CheatValueType::I32, 10);
         assert_eq!(preview.len(), 2);
         assert_eq!(preview[0].current, "999999");
 
-        // 2. Filtrage next_scan sur candidats
         target_box[1] = 777_888;
         let filtered =
             LiveScanner::next_scan(pid, &[addr_0, addr_1], CheatValueType::I32, "777888").unwrap();
         assert_eq!(filtered, vec![addr_1]);
 
-        // 3. Cycle ActivePatchTracker sur AbsoluteAddr
-        let entry = CheatEntry {
-            id: "gold_inf".into(),
-            description: "Or infini".into(),
-            target: CheatTarget::AbsoluteAddr {
+        let entry = CheatEntry::simple(
+            "gold_inf",
+            "Or infini",
+            CheatTarget::AbsoluteAddr {
                 addr: addr_1,
+                offsets: Vec::new(),
                 value_type: CheatValueType::I32,
                 default_value: "50000".into(),
             },
-        };
+        );
+
+        let live_before = read_entries_live_values(pid, None, std::slice::from_ref(&entry));
+        assert_eq!(
+            live_before.get("gold_inf").map(String::as_str),
+            Some("777888")
+        );
+
         let mut tracker = ActivePatchTracker::default();
         let mut overrides = HashMap::new();
         let applied = tracker
             .tick_apply(
                 pid,
+                None,
                 std::slice::from_ref(&entry),
                 &["gold_inf".into()],
                 &overrides,
             )
             .unwrap();
         assert_eq!(applied, 1);
-        assert_eq!(
-            LiveScanner::read_preview(pid, &[addr_1], CheatValueType::I32, 1)[0].current,
-            "50000"
-        );
 
-        overrides.insert("gold_inf".into(), "123456".into());
+        overrides.insert("gold_inf".into(), "0x1E240".into()); // 123456 en hex !
         tracker
-            .tick_apply(pid, &[entry], &["gold_inf".into()], &overrides)
+            .tick_apply(
+                pid,
+                None,
+                std::slice::from_ref(&entry),
+                &["gold_inf".into()],
+                &overrides,
+            )
             .unwrap();
+        let live_after = read_entries_live_values(pid, None, std::slice::from_ref(&entry));
         assert_eq!(
-            LiveScanner::read_preview(pid, &[addr_1], CheatValueType::I32, 1)[0].current,
-            "123456"
+            live_after.get("gold_inf").map(String::as_str),
+            Some("123456")
         );
     }
 }

@@ -753,7 +753,10 @@ pub struct Game {
     pub exe: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proton: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Synchronise automatiquement les sauvegardes & paramètres avec le préfixe Steam.
+    /// Toujours sérialisé (`true`/`false`) pour distinguer un jeu nouvellement migré
+    /// d'une désactivation manuelle volontaire par l'utilisateur.
+    #[serde(default)]
     pub sync_steam: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub save_paths: Vec<String>,
@@ -798,15 +801,19 @@ fn is_zero(n: &u64) -> bool {
 
 impl Game {
     pub fn with_name(name: impl Into<String>, exe: impl AsRef<Path>) -> Self {
+        let exe_p = exe.as_ref().to_path_buf();
+        let sync_steam = crate::prefix::is_steam_game(&exe_p);
         Game {
             name: name.into(),
-            exe: exe.as_ref().to_path_buf(),
+            exe: exe_p,
+            sync_steam,
             ..Default::default()
         }
     }
 
     pub fn new(exe: impl AsRef<Path>) -> Self {
         let exe = exe.as_ref().to_path_buf();
+        let sync_steam = crate::prefix::is_steam_game(&exe);
         let name = exe
             .file_stem()
             .unwrap_or_default()
@@ -815,6 +822,7 @@ impl Game {
         Game {
             name,
             exe,
+            sync_steam,
             ..Default::default()
         }
     }
@@ -892,8 +900,29 @@ impl GameList {
             return Ok(GameList::default());
         }
         let raw = std::fs::read_to_string(&f).context("lecture de games.json")?;
-        let parsed = serde_json::from_str::<GameList>(&raw)
+        let mut parsed = serde_json::from_str::<GameList>(&raw)
             .context("parsing de games.json (JSON invalide ?)")?;
+
+        // Migration transparente : les jeux Steam importés avant v1.3.0-testing.3 n'avaient
+        // pas la clé `"sync_steam"` dans games.json. On l'active par défaut pour qu'ils
+        // chargent automatiquement leurs sauvegardes et paramètres Steam.
+        let mut migrated = false;
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(arr) = val.get("games").and_then(|g| g.as_array())
+        {
+            for (idx, item) in arr.iter().enumerate() {
+                if item.get("sync_steam").is_none()
+                    && let Some(game) = parsed.games.get_mut(idx)
+                    && crate::prefix::is_steam_game(&game.exe)
+                {
+                    game.sync_steam = true;
+                    migrated = true;
+                }
+            }
+        }
+        if migrated {
+            let _ = parsed.save(root);
+        }
         Ok(parsed)
     }
 

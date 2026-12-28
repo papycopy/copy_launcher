@@ -17,7 +17,6 @@ struct TexKey {
     path: PathBuf,
     w: i32,
     h: i32,
-    ambient_2x3: bool,
 }
 
 thread_local! {
@@ -57,22 +56,38 @@ pub fn invalidate_proton_cache() {
     });
 }
 
-/// Charge et met en cache une vignette redimensionnée à `(w, h)` en conservant le ratio.
-pub fn load_scaled_texture(path: &Path, w: i32, h: i32) -> Option<gdk::Texture> {
-    if !path.is_file() {
+/// Charge et met en cache une image remplissant exactement `(w, h)` sans aucune bande noire :
+/// - si le ratio source est déjà proche de `w / h` (écart relatif <= 14 %), effectue une
+///   découpe centrale légère puis un redimensionnement bilinéaire net bord à bord ;
+/// - sinon, génère un fond ambiant flouté et assombri (*ambient blur backdrop*) sur `(w, h)`
+///   et y centre l'image nette intacte.
+pub fn load_cover_fill_texture(path: &Path, w: i32, h: i32) -> Option<gdk::Texture> {
+    if !path.is_file() || w <= 0 || h <= 0 {
         return None;
     }
     let key = TexKey {
         path: path.to_path_buf(),
         w,
         h,
-        ambient_2x3: false,
     };
     if let Some(hit) = TEX_CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return Some(hit);
     }
-    let scaled = Pixbuf::from_file_at_scale(path, w, h, true).ok()?;
-    let tex = gdk::Texture::for_pixbuf(&scaled);
+
+    let src = Pixbuf::from_file(path).ok()?;
+    let sw = src.width().max(1);
+    let sh = src.height().max(1);
+    let src_ratio = sw as f64 / sh as f64;
+    let target_ratio = w as f64 / h as f64;
+    let rel_diff = ((src_ratio - target_ratio) / target_ratio).abs();
+
+    let final_pb = if rel_diff <= 0.14 {
+        crop_and_scale_fill(&src, w, h)?
+    } else {
+        compose_ambient_poster(&src, w, h)?
+    };
+
+    let tex = gdk::Texture::for_pixbuf(&final_pb);
     TEX_CACHE.with(|c| {
         if c.borrow().len() > 512 {
             c.borrow_mut().clear();
@@ -88,52 +103,46 @@ pub fn load_scaled_texture(path: &Path, w: i32, h: i32) -> Option<gdk::Texture> 
 ///   assombri (*ambient blur backdrop*) sur `(w, h)` et y centre la bannière nette sans
 ///   aucune bande noire disgracieuse ni déformation du logo.
 pub fn load_poster_2x3_texture(path: &Path, w: i32, h: i32) -> Option<gdk::Texture> {
-    if !path.is_file() {
-        return None;
-    }
-    let key = TexKey {
-        path: path.to_path_buf(),
-        w,
-        h,
-        ambient_2x3: true,
-    };
-    if let Some(hit) = TEX_CACHE.with(|c| c.borrow().get(&key).cloned()) {
-        return Some(hit);
-    }
-
-    let src = Pixbuf::from_file(path).ok()?;
-    let sw = src.width().max(1) as f64;
-    let sh = src.height().max(1) as f64;
-    let is_near_2x3 = (sw / sh - (2.0 / 3.0)).abs() <= 0.09;
-
-    let final_pb = if is_near_2x3 {
-        src.scale_simple(w, h, InterpType::Bilinear)?
-    } else {
-        compose_ambient_poster(&src, w, h)?
-    };
-
-    let tex = gdk::Texture::for_pixbuf(&final_pb);
-    TEX_CACHE.with(|c| {
-        if c.borrow().len() > 512 {
-            c.borrow_mut().clear();
-        }
-        c.borrow_mut().insert(key, tex.clone());
-    });
-    Some(tex)
+    load_cover_fill_texture(path, w, h)
 }
 
-/// Synthétise un fond ambiant flouté et assombri (downscale `14×21` + upscale bilinéaire)
-/// recouvert au centre par la bannière horizontale parfaitement nette.
-fn compose_ambient_poster(src: &Pixbuf, w: i32, h: i32) -> Option<Pixbuf> {
-    // 1. Découpe centrale pour remplir le fond 2:3 sans étirement extrême, puis flou rapide
+fn crop_and_scale_fill(src: &Pixbuf, w: i32, h: i32) -> Option<Pixbuf> {
     let sw = src.width().max(1);
     let sh = src.height().max(1);
+    let src_ratio = sw as f64 / sh as f64;
     let target_ratio = w as f64 / h.max(1) as f64;
-    let crop_w = ((sh as f64 * target_ratio).round() as i32).clamp(1, sw);
-    let crop_x = (sw - crop_w) / 2;
-    let cropped = src.new_subpixbuf(crop_x, 0, crop_w, sh);
+    let cropped = if src_ratio >= target_ratio {
+        let crop_w = ((sh as f64 * target_ratio).round() as i32).clamp(1, sw);
+        let crop_x = (sw - crop_w) / 2;
+        src.new_subpixbuf(crop_x, 0, crop_w, sh)
+    } else {
+        let crop_h = ((sw as f64 / target_ratio).round() as i32).clamp(1, sh);
+        let crop_y = (sh - crop_h) / 2;
+        src.new_subpixbuf(0, crop_y, sw, crop_h)
+    };
+    cropped.scale_simple(w, h, InterpType::Bilinear)
+}
 
-    let tiny = cropped.scale_simple(14, 21, InterpType::Tiles)?;
+/// Synthétise un fond ambiant flouté et assombri (downscale basse résolution + upscale bilinéaire)
+/// recouvert au centre par l'image source parfaitement nette (compatible portrait et paysage).
+fn compose_ambient_poster(src: &Pixbuf, w: i32, h: i32) -> Option<Pixbuf> {
+    // 1. Découpe centrale au ratio cible (horizontal ou vertical) pour remplir le fond sans étirement
+    let sw = src.width().max(1);
+    let sh = src.height().max(1);
+    let src_ratio = sw as f64 / sh as f64;
+    let target_ratio = w as f64 / h.max(1) as f64;
+    let cropped = if src_ratio >= target_ratio {
+        let crop_w = ((sh as f64 * target_ratio).round() as i32).clamp(1, sw);
+        let crop_x = (sw - crop_w) / 2;
+        src.new_subpixbuf(crop_x, 0, crop_w, sh)
+    } else {
+        let crop_h = ((sw as f64 / target_ratio).round() as i32).clamp(1, sh);
+        let crop_y = (sh - crop_h) / 2;
+        src.new_subpixbuf(0, crop_y, sw, crop_h)
+    };
+
+    let (blur_w, blur_h) = if w >= h { (22, 11) } else { (14, 21) };
+    let tiny = cropped.scale_simple(blur_w, blur_h, InterpType::Tiles)?;
     darken_pixbuf_in_place(&tiny, 98); // ~38 % de luminosité (98 / 256)
     let bg = tiny.scale_simple(w, h, InterpType::Bilinear)?;
 
@@ -215,5 +224,32 @@ mod tests {
         let mid_off = 126 * stride + 84 * n_ch;
         let mid_b = px[mid_off + 2];
         assert!(mid_b >= 235, "attendu centre net intact, obtenu B={mid_b}");
+    }
+
+    #[test]
+    fn ambient_compositor_eliminates_black_bars_on_vertical_posters_in_list_banner() {
+        // Crée une affiche 2:3 verticale (600×900) rendue dans une vignette liste (124×58)
+        let src = Pixbuf::new(Colorspace::Rgb, true, 8, 600, 900).unwrap();
+        src.fill(0x50B4_DCFF);
+
+        let banner = compose_ambient_poster(&src, 124, 58).expect("ambient 124x58 banner");
+        assert_eq!((banner.width(), banner.height()), (124, 58));
+
+        let n_ch = banner.n_channels() as usize;
+        let stride = banner.rowstride() as usize;
+        let px = unsafe { banner.pixels() };
+
+        // Bord gauche (y = 29, x = 6) : fond ambiant assombri non noir
+        let left_off = 29 * stride + 6 * n_ch;
+        let left_b = px[left_off + 2];
+        assert!(
+            left_b > 35 && left_b < 140,
+            "attendu bord ambiant non noir, obtenu B={left_b}"
+        );
+
+        // Centre exact (y = 29, x = 62) : affiche nette originale intacte (B ~= 220)
+        let mid_off = 29 * stride + 62 * n_ch;
+        let mid_b = px[mid_off + 2];
+        assert!(mid_b >= 215, "attendu centre net intact, obtenu B={mid_b}");
     }
 }

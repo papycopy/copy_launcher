@@ -19,7 +19,7 @@ use super::tex_cache::{cached_proton_list, load_poster_2x3_texture};
 use crate::config::{self, AppRoot, Game, GridScale};
 use crate::metadata::{self, GameMetadata};
 
-fn monogram_initials(title: &str) -> String {
+pub(crate) fn monogram_initials(title: &str) -> String {
     let words: Vec<&str> = title
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -38,7 +38,7 @@ fn monogram_initials(title: &str) -> String {
     }
 }
 
-fn monogram_gradient_class(title: &str) -> &'static str {
+pub(crate) fn monogram_gradient_class(title: &str) -> &'static str {
     const CLASSES: [&str; 6] = [
         "monogram-grad-0",
         "monogram-grad-1",

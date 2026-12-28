@@ -54,14 +54,20 @@ pub fn create_prefix(prefix_dir: &Path, _exe: &Path) -> Result<()> {
 
 /// Vérifie si `game.sync_steam` présente un conflit où les sauvegardes locales du
 /// préfixe Copy Launcher sont plus récentes que celles du préfixe Steam.
+/// Tant que le préfixe local n'a jamais été initialisé avec Steam (`.steam_sync_initialized`),
+/// les éventuels fichiers vierges d'un lancement antérieur hors-synchro ne déclenchent
+/// pas de faux conflit qui risquerait d'écraser la vraie sauvegarde Steam.
 pub fn has_newer_local_saves_conflict(root: &AppRoot, game: &Game) -> bool {
     if !game.sync_steam {
+        return false;
+    }
+    let prefix_dir = root.game_prefix(&game.exe);
+    if !crate::sync::is_prefix_steam_synced(&prefix_dir) {
         return false;
     }
     let Some(steam_pfx) = crate::sync::resolve_steam_prefix(&game.exe) else {
         return false;
     };
-    let prefix_dir = root.game_prefix(&game.exe);
     let launcher_pfx = crate::sync::effective_pfx(&prefix_dir);
     let folders =
         crate::sync::effective_save_folders(&game.save_paths, &launcher_pfx, Some(&steam_pfx));
@@ -99,46 +105,74 @@ pub fn launch_with_policy(root: &AppRoot, game: &Game, policy: SyncLaunchPolicy)
         let folders =
             crate::sync::effective_save_folders(&game.save_paths, &launcher_pfx, Some(&steam_pfx));
         if !folders.is_empty() {
-            let bkp = root
-                .backups_dir()
-                .join(root.resolve_game_key(&game.exe))
-                .join("pre_sync");
-            match policy {
-                SyncLaunchPolicy::SafeAuto => {
-                    match crate::sync::inspect_sync_freshness(&steam_pfx, &launcher_pfx, &folders) {
-                        crate::sync::SyncFreshness::LauncherNewer { .. } => {
-                            anyhow::bail!(
-                                "Les sauvegardes locales de « {} » sont plus récentes que celles de Steam — synchronisation suspendue pour éviter toute perte.",
-                                game.name
-                            );
-                        }
-                        _ => {
-                            crate::sync::snapshot_saves_before_overwrite(
-                                &bkp,
-                                &launcher_pfx,
-                                &folders,
-                            );
-                            crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
-                        }
-                    }
-                }
-                SyncLaunchPolicy::ForcePullFromSteam => {
+            let key = root.resolve_game_key(&game.exe);
+            if !crate::sync::is_prefix_steam_synced(&prefix_dir) {
+                // Première synchronisation de ce préfixe avec Steam :
+                // si Steam contient déjà des sauvegardes/paramètres, on archive d'éventuels
+                // fichiers vierges locaux dans `pre_first_sync/`, on nettoie la cible et on
+                // importe proprement toute la progression et les réglages depuis Steam.
+                if crate::sync::latest_saves_mtime(&steam_pfx, &folders).is_some() {
+                    let bkp = root.backups_dir().join(&key).join("pre_first_sync");
                     crate::sync::snapshot_saves_before_overwrite(&bkp, &launcher_pfx, &folders);
+                    crate::sync::clean_uninitialized_save_folders(&launcher_pfx, &folders);
                     crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
                 }
-                SyncLaunchPolicy::KeepLocalAndPush => {
-                    crate::sync::snapshot_saves_before_overwrite(&bkp, &steam_pfx, &folders);
-                    crate::sync::sync_push(&steam_pfx, &launcher_pfx, &folders);
+                crate::sync::mark_prefix_steam_synced(&prefix_dir);
+            } else {
+                let bkp = root.backups_dir().join(&key).join("pre_sync");
+                match policy {
+                    SyncLaunchPolicy::SafeAuto => {
+                        match crate::sync::inspect_sync_freshness(
+                            &steam_pfx,
+                            &launcher_pfx,
+                            &folders,
+                        ) {
+                            crate::sync::SyncFreshness::LauncherNewer { .. } => {
+                                anyhow::bail!(
+                                    "Les sauvegardes locales de « {} » sont plus récentes que celles de Steam — synchronisation suspendue pour éviter toute perte.",
+                                    game.name
+                                );
+                            }
+                            _ => {
+                                crate::sync::snapshot_saves_before_overwrite(
+                                    &bkp,
+                                    &launcher_pfx,
+                                    &folders,
+                                );
+                                crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
+                            }
+                        }
+                    }
+                    SyncLaunchPolicy::ForcePullFromSteam => {
+                        crate::sync::snapshot_saves_before_overwrite(&bkp, &launcher_pfx, &folders);
+                        crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
+                    }
+                    SyncLaunchPolicy::KeepLocalAndPush => {
+                        crate::sync::snapshot_saves_before_overwrite(&bkp, &steam_pfx, &folders);
+                        crate::sync::sync_push(&steam_pfx, &launcher_pfx, &folders);
+                    }
                 }
             }
+        } else {
+            crate::sync::mark_prefix_steam_synced(&prefix_dir);
         }
     }
 
     let mut extras = LaunchExtras::from_game(game);
-    // Prépare éventuellement le débloqueur open-source du moteur (UE4SS / BepInEx)
+    // Prépare éventuellement le débloqueur open-source du moteur (UE4SS / BepInEx / Snowdrop)
     if let Ok(hook_envs) = crate::cheats::prepare_prelaunch_hooks(root, game) {
         for (k, v) in hook_envs {
             extras.custom_env.push((k, v));
+        }
+    }
+
+    let mut final_args = game.launch_args();
+    for extra_arg in crate::cheats::extra_launch_args_for_builtins(game) {
+        if !final_args
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&extra_arg))
+        {
+            final_args.push(extra_arg);
         }
     }
 
@@ -146,7 +180,7 @@ pub fn launch_with_policy(root: &AppRoot, game: &Game, policy: SyncLaunchPolicy)
         &prefix_dir,
         &game.exe,
         game.proton.as_deref().map(Path::new),
-        &game.launch_args(),
+        &final_args,
         &extras,
     )?;
 
@@ -268,6 +302,7 @@ pub fn run_session_watcher_blocking(
 
         if let Some(game) = game_opt
             && game.sync_steam
+            && crate::sync::is_prefix_steam_synced(&prefix_dir)
             && let Some(steam_pfx) = crate::sync::resolve_steam_prefix(&game.exe)
         {
             let launcher_pfx = crate::sync::effective_pfx(&prefix_dir);
@@ -448,6 +483,9 @@ mod tests {
 
         let mut game = Game::with_name("Test RPG", &exe);
         game.sync_steam = true;
+        // Tant que le préfixe n'a jamais été initialisé depuis Steam, aucun faux conflit ne bloque le pull initial
+        assert!(!has_newer_local_saves_conflict(&root, &game));
+        crate::sync::mark_prefix_steam_synced(&root.game_prefix(&exe));
         assert!(has_newer_local_saves_conflict(&root, &game));
 
         let _ = std::fs::remove_dir_all(&base);

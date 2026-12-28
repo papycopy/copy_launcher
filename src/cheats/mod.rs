@@ -1,10 +1,12 @@
 // ============================================================================
 // cheats/mod.rs — orchestration unifiée de la solution de cheats open-source :
 //   1. Cheats moteurs intégrés prêts à l'emploi (`builtin_mods.rs` : Unreal 4/5
-//      via RE-UE4SS Lua temps réel, Unity via BepInEx + UnityExplorer F7, Hades Lua) ;
-//   2. Tables ouvertes `.CT` (Cheat Engine XML) & `.json` locales ou GitHub (9 dépôts) ;
+//      via RE-UE4SS Lua temps réel, Unity via BepInEx + UnityExplorer F7, Hades Lua,
+//      Godot GDScript, Ren'Py Developer Menu, Insomniac CLI & Snowdrop ASI) ;
+//   2. Tables ouvertes `.CT` (Cheat Engine XML), `.pct` (PINCE), `.gct` & `.json`
+//      locales ou distantes (26 dépôts indexés + GitHub Search/Releases + Archive.org) ;
 //   3. Moteur mémoire & scanner Linux temps réel (`/proc/<pid>/mem`), activable
-//      aussi bien AVANT le lancement que PENDANT la partie.
+//      aussi bien AVANT le lancement que PENDANT la partie, avec lecture live.
 // ============================================================================
 
 pub mod builtin_mods;
@@ -21,19 +23,22 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use builtin_mods::{
-    builtin_entries_for_engine, has_any_builtin_enabled, is_builtin_id, sync_builtin_live_state,
+    builtin_entries_for_engine, extra_launch_args_for_builtins, has_any_builtin_enabled,
+    is_builtin_id, sync_builtin_live_state,
 };
 pub use catalog::{
-    RemoteCtHit, cached_remote_hits_for_game, download_remote_ct, import_cheat_file,
-    load_all_local_entries, refresh_remote_index_and_search, save_custom_entry,
-    warm_open_ct_index_quiet,
+    OPEN_CT_REPOS, RemoteCtHit, cached_remote_hits_for_game, download_remote_ct, import_cheat_file,
+    load_all_local_entries, load_local_tables, refresh_remote_index_and_search, remove_local_table,
+    save_custom_entry, warm_open_ct_index_quiet,
 };
-pub use ct_parser::{CheatEntry, CheatTarget, CheatValueType};
+pub use ct_parser::{
+    CheatEntry, CheatTable, CheatTarget, CheatUiControl, CheatValueType, DropDownOption,
+};
 pub use engine_hooks::{
     GameEngine, detect_anticheat, detect_game_engine, ensure_unlocker_installed,
     is_unlocker_deployed, remove_deployed_unlocker,
 };
-pub use mem_engine::{LiveScanner, ScanHit};
+pub use mem_engine::{LiveScanner, ScanHit, read_entries_live_values};
 
 use crate::config::{AppRoot, Game, atomic_write};
 use mem_engine::ActivePatchTracker;
@@ -98,7 +103,7 @@ pub fn summarize_game_cheats(root: &AppRoot, game: &Game) -> GameCheatSummary {
     }
 }
 
-/// Prépare les hooks pré-lancement (RE-UE4SS + mod Lua, BepInEx + UnityExplorer, Hades Lua).
+/// Prépare les hooks pré-lancement (RE-UE4SS + mod Lua, BepInEx + UnityExplorer, Hades/Godot/Ren'Py/Snowdrop).
 pub fn prepare_prelaunch_hooks(root: &AppRoot, game: &Game) -> Result<Vec<(String, String)>> {
     engine_hooks::sync_prelaunch_hooks(root, game)
 }
@@ -151,8 +156,8 @@ fn sessions_registry() -> &'static Mutex<HashMap<String, Arc<LiveSessionHandle>>
 
 /// Synchronise immédiatement à la fois :
 /// 1. Les cheats moteurs intégrés (`live_cheats.cfg` pour RE-UE4SS en plein jeu,
-///    `com.sinai.unityexplorer.cfg` pour Unity, ou `CopyLauncherCheats.lua` pour Hades) ;
-/// 2. Le worker `/proc/<pid>/mem` pour les tables `.CT` / `.json` et adresses du scanner.
+///    `com.sinai.unityexplorer.cfg` pour Unity, `CopyLauncherCheats.lua` pour Hades, etc.) ;
+/// 2. Le worker `/proc/<pid>/mem` pour les tables `.CT` / `.pct` / `.json` et adresses du scanner.
 pub fn sync_live_session_for_game(root: &AppRoot, game: &Game) {
     if detect_anticheat(&game.exe).is_some() {
         stop_live_session(&game.exe);
@@ -230,6 +235,9 @@ fn run_live_cheat_worker(
     let mut seen_process = false;
     let mut last_pid: Option<u32> = None;
     let mut tracker = ActivePatchTracker::default();
+    let exe_name = exe_path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned());
 
     while !handle.stop.load(Ordering::Relaxed) {
         if let Some(pid) = crate::prefix::find_game_pid(&prefix_dir, &exe_path) {
@@ -245,7 +253,8 @@ fn run_live_cheat_worker(
                 )
             };
 
-            let _ = tracker.tick_apply(pid, &entries, &enabled_ids, &overrides);
+            let _ =
+                tracker.tick_apply(pid, exe_name.as_deref(), &entries, &enabled_ids, &overrides);
 
             if enabled_ids.is_empty() && !tracker.has_applied_patches() {
                 break;

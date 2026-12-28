@@ -1,9 +1,12 @@
 // ============================================================================
 // cheats/engine_hooks.rs — détection 0 ms du moteur (Unreal 4/5, Unity Mono/IL2CPP,
-//   Supergiant Lua), garde anti-cheat, et déploiement / retrait propre avec manifeste :
+//   Supergiant Lua, Godot 3/4, Ren'Py, Insomniac Engine, Ubisoft Snowdrop),
+//   garde anti-cheat, et déploiement / retrait propre avec manifeste :
 //   - RE-UE4SS + mod `CopyLauncherCheats` (MIT) pour Unreal Engine 4/5
 //   - BepInEx (LGPL-2.1) + UnityExplorer (GPL-3.0, touche F7) pour Unity Mono & IL2CPP
-//   - Hook Lua réversible pour Supergiant Lua (Hades)
+//   - Universal-Snowdrop-Modloader (MIT, `version.dll`) pour Snowdrop (Avatar)
+//   - Overstrike / paramètres natifs pour Insomniac Engine (Spider-Man)
+//   - Hooks natifs 0-téléchargement réversibles pour Supergiant Lua, Godot et Ren'Py
 // ============================================================================
 
 use anyhow::{Context, Result};
@@ -12,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::builtin_mods::{
-    deploy_ue4ss_cheat_mod_files, find_supergiant_scripts_dir, has_any_builtin_enabled,
-    sync_builtin_live_state,
+    deploy_ue4ss_cheat_mod_files, find_godot_pck, find_renpy_game_dir, find_supergiant_scripts_dir,
+    has_any_builtin_enabled, is_script_hook_deployed, remove_script_hook, sync_builtin_live_state,
 };
 use crate::config::{AppRoot, Game, atomic_write};
 
@@ -26,6 +29,10 @@ pub enum GameEngine {
     UnityMono,
     UnityIl2Cpp,
     SupergiantLua,
+    Godot,
+    RenPy,
+    Insomniac,
+    Snowdrop,
     Generic,
 }
 
@@ -36,6 +43,10 @@ impl GameEngine {
             GameEngine::UnityMono => "Unity (Mono x64)",
             GameEngine::UnityIl2Cpp => "Unity (IL2CPP x64)",
             GameEngine::SupergiantLua => "Supergiant Lua Engine (Hades)",
+            GameEngine::Godot => "Godot Engine 3/4",
+            GameEngine::RenPy => "Ren'Py Visual Novel Engine",
+            GameEngine::Insomniac => "Insomniac / Nixxes PC Engine",
+            GameEngine::Snowdrop => "Ubisoft Snowdrop Engine",
             GameEngine::Generic => "Windows x86_64 générique",
         }
     }
@@ -54,6 +65,18 @@ impl GameEngine {
             GameEngine::SupergiantLua => {
                 Some("Injecteur Lua natif Supergiant (Scripts Content/Scripts réversibles)")
             }
+            GameEngine::Godot => {
+                Some("Hook GDScript natif Godot (override.cfg — Vitesse TimeScale & Pause F8)")
+            }
+            GameEngine::RenPy => {
+                Some("Débloqueur Console & Menu Développeur Ren'Py (Shift+O / Shift+D)")
+            }
+            GameEngine::Insomniac => {
+                Some("Options Développeur & Support Mods Overstrike Insomniac (winmm / -scripts)")
+            }
+            GameEngine::Snowdrop => {
+                Some("Universal Snowdrop Modloader (MIT — Chargeur ASI version.dll & Mods)")
+            }
             GameEngine::Generic => None,
         }
     }
@@ -62,13 +85,29 @@ impl GameEngine {
         self.unlocker_title().is_some()
     }
 
+    /// Indique si le moteur repose sur un hook script/CLI local sans archive GitHub externe.
+    pub fn is_local_script_or_cli_hook(self) -> bool {
+        matches!(
+            self,
+            GameEngine::SupergiantLua
+                | GameEngine::Godot
+                | GameEngine::RenPy
+                | GameEngine::Insomniac
+        )
+    }
+
     pub fn dll_override_env(self) -> Option<(&'static str, &'static str)> {
         match self {
             GameEngine::Unreal => Some(("WINEDLLOVERRIDES", "dwmapi=n,b")),
             GameEngine::UnityMono | GameEngine::UnityIl2Cpp => {
                 Some(("WINEDLLOVERRIDES", "winhttp=n,b"))
             }
-            GameEngine::SupergiantLua | GameEngine::Generic => None,
+            GameEngine::Snowdrop => Some(("WINEDLLOVERRIDES", "version=n,b")),
+            GameEngine::Insomniac => Some(("WINEDLLOVERRIDES", "winmm=n,b")),
+            GameEngine::SupergiantLua
+            | GameEngine::Godot
+            | GameEngine::RenPy
+            | GameEngine::Generic => None,
         }
     }
 }
@@ -101,6 +140,28 @@ pub fn detect_game_engine(exe: &Path) -> GameEngine {
         return GameEngine::Generic;
     };
 
+    // Ren'Py : présence conjointe de `renpy/` et `game/`
+    if find_renpy_game_dir(exe).is_some() {
+        return GameEngine::RenPy;
+    }
+
+    // Insomniac / Nixxes (Spider-Man Remastered, Miles Morales, Ratchet & Clank)
+    if exe_dir.join("asset_archive").join("toc").is_file()
+        || fname == "milesmorales.exe"
+        || fname == "spider-man.exe"
+    {
+        return GameEngine::Insomniac;
+    }
+
+    // Ubisoft Snowdrop (Avatar: Frontiers of Pandora, Star Wars Outlaws)
+    if exe_dir.join("chunkmapping.mchunks").is_file()
+        || exe_dir.join("rogue").join("sdf").is_dir()
+        || fname == "afop.exe"
+    {
+        return GameEngine::Snowdrop;
+    }
+
+    // Unity Mono & IL2CPP
     let stem = exe
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -114,6 +175,12 @@ pub fn detect_game_engine(exe: &Path) -> GameEngine {
         return GameEngine::UnityMono;
     }
 
+    // Godot 3/4 : fichier `<stem>.pck` ou pack Godot principal voisin
+    if find_godot_pck(exe).is_some() {
+        return GameEngine::Godot;
+    }
+
+    // Unreal Engine 4/5 (exécutable stub à la racine ou dans Binaries/Win64)
     let mut anc_opt = Some(exe_dir);
     for _ in 0..4 {
         let Some(anc) = anc_opt else {
@@ -190,9 +257,8 @@ pub fn resolve_hook_target_dir(exe: &Path, engine: GameEngine) -> Option<PathBuf
 
 pub fn is_unlocker_deployed(exe: &Path) -> bool {
     let engine = detect_game_engine(exe);
-    if engine == GameEngine::SupergiantLua {
-        return find_supergiant_scripts_dir(exe)
-            .is_some_and(|d| d.join("CopyLauncherCheats.lua").is_file());
+    if engine.is_local_script_or_cli_hook() {
+        return is_script_hook_deployed(exe, engine);
     }
     let Some(target_dir) = resolve_hook_target_dir(exe, engine) else {
         return false;
@@ -203,11 +269,8 @@ pub fn is_unlocker_deployed(exe: &Path) -> bool {
 /// Supprime uniquement les fichiers déployés par Copy Launcher (tracés dans le manifeste).
 pub fn remove_deployed_unlocker(exe: &Path) -> Result<usize> {
     let engine = detect_game_engine(exe);
-    if engine == GameEngine::SupergiantLua {
-        let mut dummy = Game::new(exe);
-        dummy.enabled_cheats.clear();
-        sync_builtin_live_state(&dummy, &std::collections::HashMap::new())?;
-        return Ok(1);
+    if engine.is_local_script_or_cli_hook() {
+        return remove_script_hook(exe, engine);
     }
 
     let Some(target_dir) = resolve_hook_target_dir(exe, engine) else {
@@ -223,7 +286,6 @@ pub fn remove_deployed_unlocker(exe: &Path) -> Result<usize> {
         serde_json::from_str(&raw).context("manifeste unlocker invalide")?;
 
     let mut removed = 0usize;
-    // Supprime aussi live_cheats.cfg s'il a été généré après coup
     let live_cfg = target_dir.join("ue4ss/Mods/CopyLauncherCheats/live_cheats.cfg");
     if live_cfg.is_file() && std::fs::remove_file(&live_cfg).is_ok() {
         removed += 1;
@@ -250,13 +312,12 @@ pub fn remove_deployed_unlocker(exe: &Path) -> Result<usize> {
     Ok(removed)
 }
 
-fn fetch_latest_zip_url(
+fn fetch_latest_asset_url(
     repo: &str,
+    allowed_exts: &[&str],
     must_contain: &[&str],
     must_not_contain: &[&str],
 ) -> Result<String> {
-    // per_page=25 est indispensable pour BepInEx où v6.0.0-pre.2 (IL2CPP) se situe
-    // derrière plusieurs correctifs mineurs v5.4.23.x.
     let api_url = format!("https://api.github.com/repos/{repo}/releases?per_page=25");
     let out = Command::new("curl")
         .args([
@@ -290,7 +351,7 @@ fn fetch_latest_zip_url(
                 .and_then(|n| n.as_str())
                 .unwrap_or_default()
                 .to_lowercase();
-            if !name.ends_with(".zip") {
+            if !allowed_exts.iter().any(|ext| name.ends_with(ext)) {
                 continue;
             }
             if must_contain.iter().all(|k| name.contains(k))
@@ -301,22 +362,28 @@ fn fetch_latest_zip_url(
             }
         }
     }
-    anyhow::bail!("Aucune archive .zip compatible trouvée sur GitHub ({repo})")
+    anyhow::bail!("Aucune archive compatible trouvée sur GitHub ({repo})")
 }
 
-fn download_cached_zip(
+fn download_cached_asset(
     cache_dir: &Path,
     cache_name: &str,
     repo: &str,
+    allowed_exts: &[&str],
     req: &[&str],
     excl: &[&str],
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(cache_dir)?;
-    let zip_path = cache_dir.join(cache_name);
-    if zip_path.is_file() && zip_path.metadata().map(|m| m.len() > 1024).unwrap_or(false) {
-        return Ok(zip_path);
+    let dest_path = cache_dir.join(cache_name);
+    if dest_path.is_file()
+        && dest_path
+            .metadata()
+            .map(|m| m.len() > 1024)
+            .unwrap_or(false)
+    {
+        return Ok(dest_path);
     }
-    let dl_url = fetch_latest_zip_url(repo, req, excl)?;
+    let dl_url = fetch_latest_asset_url(repo, allowed_exts, req, excl)?;
     let tmp_path = cache_dir.join(format!("{cache_name}.part"));
     let status = Command::new("curl")
         .args(["-fL", "--max-time", "90", "-o"])
@@ -328,68 +395,127 @@ fn download_cached_zip(
         let _ = std::fs::remove_file(&tmp_path);
         anyhow::bail!("Échec du téléchargement depuis {dl_url}");
     }
-    std::fs::rename(&tmp_path, &zip_path)?;
-    Ok(zip_path)
+    std::fs::rename(&tmp_path, &dest_path)?;
+    Ok(dest_path)
 }
 
-fn ensure_cached_engine_zips(
-    root: &AppRoot,
-    engine: GameEngine,
-) -> Result<Vec<(PathBuf, &'static str)>> {
+enum EngineAssetKind {
+    ZipArchive {
+        path: PathBuf,
+        sub_prefix: &'static str,
+    },
+    SingleFile {
+        path: PathBuf,
+        dest_rel: &'static str,
+    },
+}
+
+fn ensure_cached_engine_assets(root: &AppRoot, engine: GameEngine) -> Result<Vec<EngineAssetKind>> {
     let cache_dir = root.cheats_dir().join("_engines");
     match engine {
         GameEngine::Unreal => {
-            let ue = download_cached_zip(
+            let ue = download_cached_asset(
                 &cache_dir,
                 "re_ue4ss_x64.zip",
                 "UE4SS-RE/RE-UE4SS",
+                &[".zip"],
                 &["ue4ss"],
                 &["zdev", "docs", "custom", "mapgen"],
             )?;
-            Ok(vec![(ue, "")])
+            Ok(vec![EngineAssetKind::ZipArchive {
+                path: ue,
+                sub_prefix: "",
+            }])
         }
         GameEngine::UnityMono => {
-            let bep = download_cached_zip(
+            let bep = download_cached_asset(
                 &cache_dir,
                 "bepinex_mono_x64.zip",
                 "BepInEx/BepInEx",
+                &[".zip"],
                 &["win_x64", "5."],
                 &["unix", "linux", "macos"],
             )?;
-            let mut list = vec![(bep, "")];
-            // Ajoute automatiquement le menu Cheat en jeu UnityExplorer (GPL-3.0, touche F7)
-            if let Ok(uexp) = download_cached_zip(
+            let mut list = vec![EngineAssetKind::ZipArchive {
+                path: bep,
+                sub_prefix: "",
+            }];
+            if let Ok(uexp) = download_cached_asset(
                 &cache_dir,
                 "unityexplorer_bep5_mono.zip",
                 "Yukieiji/UnityExplorer",
+                &[".zip"],
                 &["bepinex5.mono"],
                 &["editor", "standalone"],
             ) {
-                list.push((uexp, "BepInEx"));
+                list.push(EngineAssetKind::ZipArchive {
+                    path: uexp,
+                    sub_prefix: "BepInEx",
+                });
             }
             Ok(list)
         }
         GameEngine::UnityIl2Cpp => {
-            let bep = download_cached_zip(
+            let bep = download_cached_asset(
                 &cache_dir,
                 "bepinex_il2cpp_x64.zip",
                 "BepInEx/BepInEx",
+                &[".zip"],
                 &["unity.il2cpp", "win-x64"],
                 &["macos", "linux"],
             )?;
-            let mut list = vec![(bep, "")];
-            if let Ok(uexp) = download_cached_zip(
+            let mut list = vec![EngineAssetKind::ZipArchive {
+                path: bep,
+                sub_prefix: "",
+            }];
+            if let Ok(uexp) = download_cached_asset(
                 &cache_dir,
                 "unityexplorer_bep6_il2cpp.zip",
                 "Yukieiji/UnityExplorer",
+                &[".zip"],
                 &["bepinex.unity.il2cpp.coreclr"],
                 &["melon", "standalone"],
             ) {
-                list.push((uexp, "BepInEx"));
+                list.push(EngineAssetKind::ZipArchive {
+                    path: uexp,
+                    sub_prefix: "BepInEx",
+                });
             }
             Ok(list)
         }
-        GameEngine::SupergiantLua | GameEngine::Generic => Ok(Vec::new()),
+        GameEngine::Snowdrop => {
+            if let Ok(zip_p) = download_cached_asset(
+                &cache_dir,
+                "universal_snowdrop_modloader.zip",
+                "patrickmollohan/Universal-Snowdrop-Modloader",
+                &[".zip"],
+                &[],
+                &["src", "source"],
+            ) {
+                Ok(vec![EngineAssetKind::ZipArchive {
+                    path: zip_p,
+                    sub_prefix: "",
+                }])
+            } else {
+                let dll_p = download_cached_asset(
+                    &cache_dir,
+                    "universal_snowdrop_version.dll",
+                    "patrickmollohan/Universal-Snowdrop-Modloader",
+                    &[".dll"],
+                    &["version"],
+                    &[],
+                )?;
+                Ok(vec![EngineAssetKind::SingleFile {
+                    path: dll_p,
+                    dest_rel: "version.dll",
+                }])
+            }
+        }
+        GameEngine::SupergiantLua
+        | GameEngine::Godot
+        | GameEngine::RenPy
+        | GameEngine::Insomniac
+        | GameEngine::Generic => Ok(Vec::new()),
     }
 }
 
@@ -438,7 +564,6 @@ fn copy_staging_tracked(
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        // UnityExplorer contient déjà `plugins/...` à sa racine (ou `BepInEx/plugins/...`)
         let rel = if !sub_prefix.is_empty() && !inner_rel.starts_with("BepInEx") {
             format!("{sub_prefix}/{inner_rel}")
         } else {
@@ -479,7 +604,7 @@ fn enable_ue4ss_console_ini(target_dir: &Path) {
 }
 
 /// Télécharge (si absent du cache) et déploie le débloqueur open-source du moteur
-/// (RE-UE4SS + CopyLauncherCheats, ou BepInEx + UnityExplorer).
+/// (RE-UE4SS + CopyLauncherCheats, BepInEx + UnityExplorer, ou Universal-Snowdrop-Modloader).
 pub fn ensure_unlocker_installed(
     root: &AppRoot,
     exe: &Path,
@@ -490,33 +615,64 @@ pub fn ensure_unlocker_installed(
             "Anti-cheat détecté ({ac}) : déploiement bloqué par sécurité pour éviter tout bannissement."
         );
     }
-    if !engine.supports_unlocker() || engine == GameEngine::SupergiantLua {
+    if !engine.supports_unlocker() {
         return Ok(Vec::new());
     }
+    if engine.is_local_script_or_cli_hook() {
+        if engine == GameEngine::Insomniac
+            && exe.parent().is_some_and(|d| d.join("winmm.dll").is_file())
+        {
+            return Ok(vec![(
+                "WINEDLLOVERRIDES".to_string(),
+                "winmm=n,b".to_string(),
+            )]);
+        }
+        return Ok(Vec::new());
+    }
+
     let target_dir =
         resolve_hook_target_dir(exe, engine).context("dossier de l'exécutable introuvable")?;
     let manifest_path = target_dir.join(MANIFEST_FILENAME);
 
     if !manifest_path.is_file() {
-        let zips = ensure_cached_engine_zips(root, engine)?;
+        let assets = ensure_cached_engine_assets(root, engine)?;
         let mut files = Vec::new();
         let mut dirs = Vec::new();
 
-        for (idx, (zip_path, sub_prefix)) in zips.iter().enumerate() {
-            let staging = root
-                .cheats_dir()
-                .join("_engines")
-                .join(format!("staging_{}_{idx}", std::process::id()));
-            extract_zip_to_staging(zip_path, &staging)?;
-            copy_staging_tracked(
-                &staging,
-                &staging,
-                &target_dir,
-                sub_prefix,
-                &mut files,
-                &mut dirs,
-            )?;
-            let _ = std::fs::remove_dir_all(&staging);
+        for (idx, asset) in assets.iter().enumerate() {
+            match asset {
+                EngineAssetKind::ZipArchive { path, sub_prefix } => {
+                    let staging = root
+                        .cheats_dir()
+                        .join("_engines")
+                        .join(format!("staging_{}_{idx}", std::process::id()));
+                    extract_zip_to_staging(path, &staging)?;
+                    copy_staging_tracked(
+                        &staging,
+                        &staging,
+                        &target_dir,
+                        sub_prefix,
+                        &mut files,
+                        &mut dirs,
+                    )?;
+                    let _ = std::fs::remove_dir_all(&staging);
+                }
+                EngineAssetKind::SingleFile { path, dest_rel } => {
+                    let dest = target_dir.join(dest_rel);
+                    if !dest.exists() {
+                        std::fs::copy(path, &dest)?;
+                        files.push((*dest_rel).to_string());
+                    }
+                }
+            }
+        }
+
+        if engine == GameEngine::Snowdrop {
+            let scripts_dir = target_dir.join("scripts");
+            if !scripts_dir.exists() {
+                std::fs::create_dir_all(&scripts_dir)?;
+                dirs.push("scripts".to_string());
+            }
         }
 
         if engine == GameEngine::Unreal {
@@ -538,7 +694,6 @@ pub fn ensure_unlocker_installed(
             .join("ue4ss/Mods/CopyLauncherCheats/Scripts/main.lua")
             .is_file()
     {
-        // Mise à niveau transparente d'une installation RE-UE4SS existante (ex : Banishers)
         let (m_files, m_dirs) = deploy_ue4ss_cheat_mod_files(&target_dir)?;
         if let Ok(raw) = std::fs::read_to_string(&manifest_path)
             && let Ok(mut manifest) = serde_json::from_str::<DeployedManifest>(&raw)
@@ -564,11 +719,7 @@ pub fn sync_prelaunch_hooks(root: &AppRoot, game: &Game) -> Result<Vec<(String, 
     let want_hooks = game.use_engine_unlocker || has_any_builtin_enabled(game);
 
     if want_hooks && engine.supports_unlocker() && detect_anticheat(&game.exe).is_none() {
-        let envs = if engine == GameEngine::SupergiantLua {
-            Vec::new()
-        } else {
-            ensure_unlocker_installed(root, &game.exe, engine)?
-        };
+        let envs = ensure_unlocker_installed(root, &game.exe, engine)?;
         let overrides = super::load_value_overrides(root, &game.exe);
         let _ = sync_builtin_live_state(game, &overrides);
         Ok(envs)
@@ -585,7 +736,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_unreal_unity_hades_and_anticheat_accurately() {
+    fn detects_all_supported_engines_and_anticheat_accurately() {
         let tmp = std::env::temp_dir().join(format!("cl_eng_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
 
@@ -613,6 +764,33 @@ mod tests {
         let hades_exe = hades_dir.join("x64Vk/Hades.exe");
         std::fs::write(&hades_exe, b"MZ").unwrap();
         assert_eq!(detect_game_engine(&hades_exe), GameEngine::SupergiantLua);
+
+        let godot_dir = tmp.join("Brotato");
+        std::fs::create_dir_all(&godot_dir).unwrap();
+        let godot_exe = godot_dir.join("Brotato.exe");
+        std::fs::write(&godot_exe, b"MZ").unwrap();
+        std::fs::write(godot_dir.join("Brotato.pck"), b"GDPC").unwrap();
+        assert_eq!(detect_game_engine(&godot_exe), GameEngine::Godot);
+
+        let renpy_dir = tmp.join("DDLC");
+        std::fs::create_dir_all(renpy_dir.join("renpy")).unwrap();
+        std::fs::create_dir_all(renpy_dir.join("game")).unwrap();
+        let renpy_exe = renpy_dir.join("DDLC.exe");
+        std::fs::write(&renpy_exe, b"MZ").unwrap();
+        assert_eq!(detect_game_engine(&renpy_exe), GameEngine::RenPy);
+
+        let ins_dir = tmp.join("SpiderManMM");
+        std::fs::create_dir_all(ins_dir.join("asset_archive")).unwrap();
+        std::fs::write(ins_dir.join("asset_archive/toc"), b"TOC").unwrap();
+        let ins_exe = ins_dir.join("MilesMorales.exe");
+        std::fs::write(&ins_exe, b"MZ").unwrap();
+        assert_eq!(detect_game_engine(&ins_exe), GameEngine::Insomniac);
+
+        let snow_dir = tmp.join("AFOP");
+        std::fs::create_dir_all(snow_dir.join("rogue/sdf")).unwrap();
+        let snow_exe = snow_dir.join("afop.exe");
+        std::fs::write(&snow_exe, b"MZ").unwrap();
+        assert_eq!(detect_game_engine(&snow_exe), GameEngine::Snowdrop);
 
         std::fs::create_dir_all(ue_dir.parent().unwrap().join("EasyAntiCheat")).unwrap();
         assert_eq!(detect_anticheat(&ue_exe), Some("EasyAntiCheat"));

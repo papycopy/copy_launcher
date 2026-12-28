@@ -12,11 +12,12 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, ContentFit, Frame, Image, Label, Orientation, Overflow, Picture,
+    Align, Box as GtkBox, Button, ContentFit, Image, Label, Orientation, Overflow, Picture,
     ScrolledWindow, Separator, Window,
 };
 
-use super::tex_cache::{invalidate_textures, load_scaled_texture};
+use super::grid_card::{monogram_gradient_class, monogram_initials};
+use super::tex_cache::{invalidate_textures, load_cover_fill_texture};
 use crate::config::{self, AppRoot, Game};
 use crate::metadata::{self, GameMetadata};
 
@@ -25,61 +26,98 @@ thread_local! {
     static POSTER_TRIED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
-/// Vignette fixe `116×54` (ratio `460:215` des bannières Steam) utilisant `tex_cache`.
-pub fn cover_widget(root: &AppRoot, exe: &Path) -> GtkBox {
-    let _ = metadata::seed_covers_from_local_steam_cache(root, exe);
-    build_cover_box(root, exe, 116, 54, 22)
+/// Vignette fixe `124×58` (ratio `460:215` des capsules Steam) strictement non-extensible,
+/// avec fallback monogramme dégradé lorsqu'un jeu n'a pas encore de jaquette en cache.
+pub fn cover_widget(root: &AppRoot, game: &Game) -> GtkBox {
+    let _ = metadata::seed_covers_from_local_steam_cache(root, &game.exe);
+    build_cover_box(root, &game.exe, &game.name, 124, 58, 18)
 }
 
-fn build_cover_box(root: &AppRoot, exe: &Path, w: i32, h: i32, icon_px: i32) -> GtkBox {
+fn build_cover_box(
+    root: &AppRoot,
+    exe: &Path,
+    title: &str,
+    w: i32,
+    h: i32,
+    icon_px: i32,
+) -> GtkBox {
     let outer = GtkBox::new(Orientation::Horizontal, 0);
     outer.set_size_request(w, h);
-    outer.set_halign(Align::Center);
+    outer.set_hexpand(false);
+    outer.set_vexpand(false);
+    outer.set_halign(Align::Start);
     outer.set_valign(Align::Center);
     outer.set_overflow(Overflow::Hidden);
     outer.add_css_class("list-cover-wrap");
-    populate_cover_box(&outer, root, exe, w, h, icon_px);
+    populate_cover_box(&outer, root, exe, title, w, h, icon_px);
     outer
 }
 
-fn populate_cover_box(outer: &GtkBox, root: &AppRoot, exe: &Path, w: i32, h: i32, icon_px: i32) {
+fn populate_cover_box(
+    outer: &GtkBox,
+    root: &AppRoot,
+    exe: &Path,
+    title: &str,
+    w: i32,
+    h: i32,
+    icon_px: i32,
+) {
     while let Some(child) = outer.first_child() {
         outer.remove(&child);
     }
     let hero = metadata::hero_path(root, exe);
+    let cover = metadata::cover_path(root, exe);
+    let poster = metadata::poster_path(root, exe);
     let img_path = if w >= 400 && hero.is_file() {
-        hero
+        Some(hero)
+    } else if cover.is_file() {
+        Some(cover)
+    } else if poster.is_file() {
+        Some(poster)
     } else {
-        metadata::cover_path(root, exe)
+        None
     };
-    if let Some(tex) = load_scaled_texture(&img_path, w, h) {
+    if let Some(ref path) = img_path
+        && let Some(tex) = load_cover_fill_texture(path, w, h)
+    {
         let pic = Picture::for_paintable(&tex);
-        pic.set_content_fit(ContentFit::Contain);
+        pic.set_content_fit(ContentFit::Cover);
         pic.set_can_shrink(false);
-        pic.set_halign(Align::Center);
+        pic.set_hexpand(false);
+        pic.set_vexpand(false);
+        pic.set_halign(Align::Start);
         pic.set_valign(Align::Center);
-        pic.set_hexpand(true);
         outer.append(&pic);
         return;
     }
 
-    let frame = Frame::new(None);
-    frame.set_size_request(w, h);
-    let holder = GtkBox::new(Orientation::Horizontal, 0);
-    holder.set_halign(Align::Center);
-    holder.set_valign(Align::Center);
-    holder.set_hexpand(true);
-    holder.set_vexpand(true);
+    let mono = GtkBox::new(Orientation::Vertical, 0);
+    mono.set_size_request(w, h);
+    mono.set_hexpand(false);
+    mono.set_vexpand(false);
+    mono.set_halign(Align::Start);
+    mono.set_valign(Align::Center);
+    mono.add_css_class(monogram_gradient_class(title));
+
+    let center = GtkBox::new(Orientation::Horizontal, 6);
+    center.set_halign(Align::Center);
+    center.set_valign(Align::Center);
+    center.set_vexpand(true);
+
     let icon = Image::from_icon_name("applications-games-symbolic");
     icon.set_pixel_size(icon_px);
-    icon.add_css_class("dim-label");
-    holder.append(&icon);
-    frame.set_child(Some(&holder));
-    outer.append(&frame);
+    icon.set_opacity(0.68);
+    let initials = Label::new(Some(&monogram_initials(title)));
+    initials.add_css_class("list-monogram-letters");
+
+    center.append(&icon);
+    center.append(&initials);
+    mono.append(&center);
+    outer.append(&mono);
 }
 
-/// Formate une ligne synthétique du type `"2024 • Pugstorm • Aventure, RPG • ★ 85"`.
-pub fn subtitle_summary(meta: &GameMetadata) -> Option<String> {
+/// Formate une ligne éditoriale synthétique (`"2024  •  Pugstorm  •  Aventure, RPG"`).
+pub fn editorial_subtitle(meta: &GameMetadata) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(date) = short_year_or_date(&meta.release_date) {
         parts.push(date);
@@ -108,10 +146,7 @@ pub fn subtitle_summary(meta: &GameMetadata) -> Option<String> {
     if !genres.is_empty() {
         parts.push(genres.join(", "));
     }
-    if let Some(score) = meta.metacritic {
-        parts.push(format!("★ {score}"));
-    }
-    (!parts.is_empty()).then(|| parts.join(" • "))
+    (!parts.is_empty()).then(|| parts.join("  •  "))
 }
 
 pub fn short_year_or_date(raw: &str) -> Option<String> {
@@ -212,7 +247,7 @@ pub fn open_info_window(root: &AppRoot, game: &Game, on_refreshed: impl Fn() + '
     content.set_margin_bottom(16);
 
     let header = GtkBox::new(Orientation::Horizontal, 16);
-    let cover_box = build_cover_box(root, &game.exe, 320, 150, 48);
+    let cover_box = build_cover_box(root, &game.exe, &game.name, 320, 150, 36);
     let details_box = GtkBox::new(Orientation::Vertical, 4);
     details_box.set_hexpand(true);
     details_box.set_valign(Align::Start);
@@ -348,10 +383,11 @@ pub fn open_info_window(root: &AppRoot, game: &Game, on_refreshed: impl Fn() + '
     content.append(&actions);
 
     let apply_meta = {
-        let (cover_box, root_c, exe_c) = (cover_box, root.clone(), game.exe.clone());
+        let (cover_box, root_c, exe_c, name_c) =
+            (cover_box, root.clone(), game.exe.clone(), game.name.clone());
         let (st, dt, gn, sc, sy) = (studio_lbl, date_lbl, genres_lbl, score_lbl, syn_lbl);
         Rc::new(move |meta: Option<&GameMetadata>| {
-            populate_cover_box(&cover_box, &root_c, &exe_c, 320, 150, 48);
+            populate_cover_box(&cover_box, &root_c, &exe_c, &name_c, 320, 150, 36);
             fill_info_labels(meta, &st, &dt, &gn, &sc, &sy);
         })
     };
@@ -499,9 +535,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            subtitle_summary(&meta).as_deref(),
-            Some("2024 • Pugstorm • Aventure, RPG • ★ 85")
+            editorial_subtitle(&meta).as_deref(),
+            Some("2024  •  Pugstorm  •  Aventure, RPG")
         );
-        assert_eq!(subtitle_summary(&GameMetadata::default()), None);
+        assert_eq!(editorial_subtitle(&GameMetadata::default()), None);
     }
 }
