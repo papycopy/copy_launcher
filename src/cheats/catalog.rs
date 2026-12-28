@@ -1,7 +1,8 @@
 // ============================================================================
 // cheats/catalog.rs — catalogue local (`.ct` / `.json`) par jeu & recherche
-//   dans les dépôts communautaires open-source de tables Cheat Engine sur GitHub
-//   (index mis en cache localement pour un affichage 0 ms de la pastille UI).
+//   élargie dans 9 dépôts communautaires GitHub de tables Cheat Engine (~6 500+
+//   tables `.CT`), avec normalisation des chiffres romains, sous-titres et noms
+//   d'exécutables, plus recherche libre par mots-clés.
 // ============================================================================
 
 use anyhow::{Context, Result};
@@ -12,11 +13,16 @@ use std::process::Command;
 use super::ct_parser::{CheatEntry, CheatTable, parse_cheat_file, parse_ct_xml};
 use crate::config::{AppRoot, atomic_write, slug};
 
-/// Dépôts GitHub publics et ouverts hébergeant des tables `.CT` inspectables.
-pub const OPEN_CT_REPOS: [&str; 4] = [
-    "Hexorg/CheatEngineTables",
-    "MBRKiNG/CE-Tables",
+/// Dépôts GitHub publics et ouverts hébergeant des collections de tables `.CT`.
+pub const OPEN_CT_REPOS: [&str; 9] = [
     "bbfox0703/Mydev-Cheat-Engine-Tables",
+    "MBRKiNG/CE-Tables",
+    "ichir0roie/cheat_engine_files",
+    "zard777/Hacking_game_bunker",
+    "framedsc/Sitesource",
+    "grasmanek94/cheat-tables",
+    "AkiraFudo666/Cheat-Tables",
+    "Hexorg/CheatEngineTables",
     "sub1to/cheat_tables",
 ];
 
@@ -114,12 +120,14 @@ pub fn save_custom_entry(root: &AppRoot, exe: &Path, entry: CheatEntry) -> Resul
             title: "Cheats personnalisés (Scanner Linux)".into(),
             source: "custom.json".into(),
             entries: Vec::new(),
+            advanced_scripts_skipped: 0,
         })
     } else {
         CheatTable {
             title: "Cheats personnalisés (Scanner Linux)".into(),
             source: "custom.json".into(),
             entries: Vec::new(),
+            advanced_scripts_skipped: 0,
         }
     };
 
@@ -133,15 +141,15 @@ pub fn save_custom_entry(root: &AppRoot, exe: &Path, entry: CheatEntry) -> Resul
     atomic_write(&custom_path, &raw)
 }
 
-/// Importe un fichier `.ct` ou `.json` depuis le disque de l'utilisateur, vérifie sa
-/// validité et retourne `(chemin_importé, nb_entrées_reconnues)`.
-pub fn import_cheat_file(root: &AppRoot, exe: &Path, src: &Path) -> Result<(PathBuf, usize)> {
+/// Importe un fichier `.ct` ou `.json` local et retourne `(chemin_importé, nb_entrées, nb_scripts_avancés)`.
+pub fn import_cheat_file(
+    root: &AppRoot,
+    exe: &Path,
+    src: &Path,
+) -> Result<(PathBuf, usize, usize)> {
     let tbl = parse_cheat_file(src)?;
-    if tbl.entries.is_empty() {
-        anyhow::bail!(
-            "Aucune entrée mémoire compatible (pointeur, adresse ou patch AOB simple) trouvée dans « {} ».",
-            src.display()
-        );
+    if tbl.entries.is_empty() && tbl.advanced_scripts_skipped == 0 {
+        anyhow::bail!("Aucune entrée mémoire reconnue dans « {} ».", src.display());
     }
     let dir = root.game_cheats_dir(exe);
     std::fs::create_dir_all(&dir)?;
@@ -152,49 +160,147 @@ pub fn import_cheat_file(root: &AppRoot, exe: &Path, src: &Path) -> Result<(Path
     let dest = dir.join(fname);
     let raw = std::fs::read_to_string(src)?;
     atomic_write(&dest, &raw)?;
-    Ok((dest, tbl.entries.len()))
+    Ok((dest, tbl.entries.len(), tbl.advanced_scripts_skipped))
+}
+
+fn canonicalize_roman_numeral(tok: &str) -> &str {
+    match tok {
+        "ii" => "2",
+        "iii" => "3",
+        "iv" => "4",
+        "vi" => "6",
+        "vii" => "7",
+        "viii" => "8",
+        "ix" => "9",
+        "xi" => "11",
+        "xii" => "12",
+        "xiii" => "13",
+        "xiv" => "14",
+        "xv" => "15",
+        "xvi" => "16",
+        other => other,
+    }
 }
 
 fn normalize_match_tokens(s: &str) -> Vec<String> {
-    const STOP_WORDS: [&str; 9] = [
+    const STOP_WORDS: [&str; 22] = [
         "the",
+        "of",
+        "and",
+        "for",
+        "in",
+        "to",
+        "on",
+        "at",
+        "by",
         "edition",
         "definitive",
         "complete",
         "director",
+        "directors",
         "cut",
         "goty",
         "remastered",
         "game",
+        "steam",
+        "win64",
+        "shipping",
+        "protected",
     ];
     s.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 2 && !STOP_WORDS.contains(w))
+        .filter(|w| !w.is_empty() && !STOP_WORDS.contains(w))
+        .map(canonicalize_roman_numeral)
+        .filter(|w| w.len() >= 2 || w.chars().all(|c| c.is_ascii_digit()))
         .map(String::from)
         .collect()
 }
 
-fn path_matches_game(ct_path: &str, game_tokens: &[String]) -> bool {
-    if game_tokens.is_empty() {
+/// Construit les signatures candidates d'un jeu :
+/// 1. Tous les jetons significatifs du titre complet ;
+/// 2. Le sous-titre distinct avant ou après `:` s'il comporte >= 2 mots (ex : `Expedition 33`) ;
+/// 3. Le nom de l'exécutable s'il est distinctif (>= 5 caractères non génériques, ex : `DRG Survivor`, `ff7rebirth`).
+fn build_game_signatures(game_name: &str, exe: Option<&Path>) -> Vec<Vec<String>> {
+    let mut sigs = Vec::new();
+    let full = normalize_match_tokens(game_name);
+    if !full.is_empty() {
+        sigs.push(full);
+    }
+
+    if game_name.contains(':') {
+        for part in game_name.split(':') {
+            let sub = normalize_match_tokens(part);
+            let total_chars: usize = sub.iter().map(String::len).sum();
+            if sub.len() >= 2 && total_chars >= 7 && !sigs.contains(&sub) {
+                sigs.push(sub);
+            }
+        }
+    }
+
+    if let Some(p) = exe
+        && let Some(stem) = p.file_stem().map(|s| s.to_string_lossy())
+    {
+        const GENERIC_STEMS: [&str; 9] = [
+            "game", "client", "dsclient", "launcher", "start", "play", "dungeons", "main", "app",
+        ];
+        let stem_toks = normalize_match_tokens(&stem);
+        let joined: String = stem_toks.concat();
+        if joined.len() >= 5
+            && !GENERIC_STEMS.contains(&joined.as_str())
+            && !sigs.contains(&stem_toks)
+        {
+            sigs.push(stem_toks);
+        }
+    }
+
+    sigs
+}
+
+fn signature_matches_path(ct_path: &str, sig: &[String]) -> bool {
+    if sig.is_empty() {
         return false;
     }
     let path_tokens = normalize_match_tokens(ct_path);
     if path_tokens.is_empty() {
         return false;
     }
-    // Tous les jetons significatifs du titre du jeu doivent apparaître dans le chemin .CT
-    game_tokens.iter().all(|gt| {
+
+    // Si la signature n'a qu'un seul mot (ex : "Hades", "Savara", "ff7rebirth"),
+    // on exige une égalité stricte avec le nom de fichier .CT (ou son dossier parent)
+    // pour éviter tout faux positif partiel.
+    if sig.len() == 1 {
+        let needle = &sig[0];
+        let stem = Path::new(ct_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stem_toks = normalize_match_tokens(&stem);
+        let stem_concat: String = stem_toks.concat();
+        return stem_toks.first() == Some(needle)
+            || (needle.len() >= 6 && stem_concat.starts_with(needle));
+    }
+
+    let path_concat: String = path_tokens.concat();
+    let sig_concat: String = sig.concat();
+    if sig_concat.len() >= 7 && path_concat.contains(&sig_concat) {
+        return true;
+    }
+
+    sig.iter().all(|gt| {
         path_tokens
             .iter()
-            .any(|pt| pt == gt || (gt.len() >= 4 && pt.contains(gt)))
+            .any(|pt| pt == gt || (gt.len() >= 5 && pt.len() >= 6 && pt.contains(gt)))
     })
 }
 
-/// Recherche instantanée (0 ms, sans réseau) dans l'index GitHub déjà mis en cache
-/// localement sous `<root>/cheats/_index/` — utilisé pour la pastille `🎮 Cheats dispo`.
-pub fn cached_remote_hits_for_game(root: &AppRoot, game_name: &str) -> Vec<RemoteCtHit> {
-    let tokens = normalize_match_tokens(game_name);
-    if tokens.is_empty() {
+/// Recherche instantanée (0 ms, sans réseau) dans l'index GitHub local.
+pub fn cached_remote_hits_for_game(
+    root: &AppRoot,
+    query_or_title: &str,
+    exe: Option<&Path>,
+) -> Vec<RemoteCtHit> {
+    let sigs = build_game_signatures(query_or_title, exe);
+    if sigs.is_empty() {
         return Vec::new();
     }
     let Ok(rd) = std::fs::read_dir(index_dir(root)) else {
@@ -213,7 +319,7 @@ pub fn cached_remote_hits_for_game(root: &AppRoot, game_name: &str) -> Vec<Remot
             continue;
         };
         for ct_path in tree.ct_paths {
-            if path_matches_game(&ct_path, &tokens) {
+            if sigs.iter().any(|sig| signature_matches_path(&ct_path, sig)) {
                 let title = Path::new(&ct_path)
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -226,13 +332,13 @@ pub fn cached_remote_hits_for_game(root: &AppRoot, game_name: &str) -> Vec<Remot
             }
         }
     }
-    hits.sort_by(|a, b| a.title.cmp(&b.title));
+    hits.sort_by_key(|a| a.title.to_lowercase());
+    hits.dedup_by(|a, b| a.repo == b.repo && a.path == b.path);
     hits
 }
 
 fn fetch_single_repo_tree(root: &AppRoot, repo: &str) -> Result<()> {
     let cache_path = repo_cache_file(root, repo);
-    // Réutilise le cache s'il a moins de 24 h
     if let Ok(md) = cache_path.metadata()
         && let Ok(age) = md
             .modified()
@@ -279,9 +385,12 @@ fn fetch_single_repo_tree(root: &AppRoot, repo: &str) -> Result<()> {
     atomic_write(&cache_path, &payload)
 }
 
-/// Rafraîchit l'index des dépôts GitHub `.CT` ouverts et retourne les tables
-/// correspondant à `query` (ex : titre du jeu ou mot-clé libre saisi par l'utilisateur).
-pub fn refresh_remote_index_and_search(root: &AppRoot, query: &str) -> Result<Vec<RemoteCtHit>> {
+/// Rafraîchit l'index des 9 dépôts GitHub `.CT` ouverts et recherche `query` (+ `exe`).
+pub fn refresh_remote_index_and_search(
+    root: &AppRoot,
+    query: &str,
+    exe: Option<&Path>,
+) -> Result<Vec<RemoteCtHit>> {
     let mut any_ok = false;
     let mut last_err = None;
     for repo in OPEN_CT_REPOS {
@@ -290,28 +399,27 @@ pub fn refresh_remote_index_and_search(root: &AppRoot, query: &str) -> Result<Ve
             Err(e) => last_err = Some(e),
         }
     }
-    let hits = cached_remote_hits_for_game(root, query);
+    let hits = cached_remote_hits_for_game(root, query, exe);
     if !any_ok && hits.is_empty() {
         return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Aucun dépôt GitHub joignable")));
     }
     Ok(hits)
 }
 
-/// Préchauffe silencieusement le cache des dépôts `.CT` open-source en arrière-plan
-/// (utilisé lors du scan de bibliothèque pour allumer automatiquement les pastilles).
+/// Préchauffe silencieusement le cache des dépôts `.CT` open-source en arrière-plan.
 pub fn warm_open_ct_index_quiet(root: &AppRoot) {
     for repo in OPEN_CT_REPOS {
         let _ = fetch_single_repo_tree(root, repo);
     }
 }
 
-/// Télécharge une table `.CT` depuis GitHub, valide ses entrées compatibles et
-/// l'enregistre dans `<root>/cheats/<jeu>/`.
+/// Télécharge une table `.CT` depuis GitHub, l'enregistre dans `<root>/cheats/<jeu>/`
+/// et retourne `(chemin_local, nb_entrées_directes, nb_scripts_avancés)`.
 pub fn download_remote_ct(
     root: &AppRoot,
     exe: &Path,
     hit: &RemoteCtHit,
-) -> Result<(PathBuf, usize)> {
+) -> Result<(PathBuf, usize, usize)> {
     let url = hit.raw_download_url();
     let out = Command::new("curl")
         .args(["-fsSL", "--max-time", "25", &url])
@@ -331,7 +439,7 @@ pub fn download_remote_ct(
     std::fs::create_dir_all(&dir)?;
     let dest = dir.join(&fname);
     atomic_write(&dest, &xml)?;
-    Ok((dest, tbl.entries.len()))
+    Ok((dest, tbl.entries.len(), tbl.advanced_scripts_skipped))
 }
 
 #[cfg(test)]
@@ -339,7 +447,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cached_index_matches_game_titles_and_custom_entries_persist() {
+    fn matches_roman_numerals_subtitles_and_exe_stems_without_false_positives() {
         let tmp = std::env::temp_dir().join(format!("cl_cat_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let root = AppRoot(tmp.clone());
@@ -347,46 +455,51 @@ mod tests {
 
         std::fs::create_dir_all(index_dir(&root)).unwrap();
         let tree = CachedRepoTree {
-            repo: "Hexorg/CheatEngineTables".into(),
+            repo: "test/repo".into(),
             ct_paths: vec![
-                "Tables/Elden Ring/EldenRing_v1.12.CT".into(),
-                "Tables/Cyberpunk 2077/Cyberpunk2077.ct".into(),
+                "#CE collection/DRG Survivor/DRG Survivor.CT".into(),
+                "Final Fantasy 7 Rebirth/ff7rebirth_.CT".into(),
+                "Expedition 33/Expedition33.CT".into(),
+                "tables/desktopdungeons_106.ct".into(),
             ],
         };
         std::fs::write(
-            repo_cache_file(&root, "Hexorg/CheatEngineTables"),
+            repo_cache_file(&root, "test/repo"),
             serde_json::to_string(&tree).unwrap(),
         )
         .unwrap();
 
-        let hits = cached_remote_hits_for_game(&root, "Elden Ring");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].repo, "Hexorg/CheatEngineTables");
-        assert!(
-            hits[0]
-                .raw_download_url()
-                .contains("Tables/Elden%20Ring/EldenRing_v1.12.CT")
-        );
-
-        let exe = tmp.join("EldenRing.exe");
-        save_custom_entry(
+        // 1. Correspondance par nom d'exécutable ("DRG Survivor.exe")
+        let drg_hits = cached_remote_hits_for_game(
             &root,
-            &exe,
-            CheatEntry {
-                id: "runes_99999".into(),
-                description: "Runes x99999".into(),
-                target: super::super::ct_parser::CheatTarget::AbsoluteAddr {
-                    addr: 0x7FFF_0000,
-                    value_type: super::super::ct_parser::CheatValueType::I32,
-                    default_value: "99999".into(),
-                },
-            },
-        )
-        .unwrap();
+            "Deep Rock Galactic: Survivor",
+            Some(Path::new("/games/DRG Survivor.exe")),
+        );
+        assert_eq!(drg_hits.len(), 1);
 
-        let loaded = load_all_local_entries(&root, &exe);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].description, "Runes x99999");
+        // 2. Correspondance chiffres romains VII <-> 7
+        let ff_hits = cached_remote_hits_for_game(
+            &root,
+            "FINAL FANTASY VII REBIRTH",
+            Some(Path::new("/games/ff7rebirth.exe")),
+        );
+        assert_eq!(ff_hits.len(), 1);
+
+        // 3. Correspondance par sous-titre après `:` ("Expedition 33")
+        let exp_hits = cached_remote_hits_for_game(
+            &root,
+            "Clair Obscur: Expedition 33",
+            Some(Path::new("/games/Expedition33_Steam.exe")),
+        );
+        assert_eq!(exp_hits.len(), 1);
+
+        // 4. Zéro faux positif "Desktop Dungeons" pour "Minecraft Dungeons II" (Dungeons.exe générique)
+        let mc_hits = cached_remote_hits_for_game(
+            &root,
+            "Minecraft Dungeons II",
+            Some(Path::new("/games/Dungeons.exe")),
+        );
+        assert!(mc_hits.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

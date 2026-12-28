@@ -1,7 +1,9 @@
 // ============================================================================
 // ui/dialogs/cheats.rs — fenêtre « Cheats & Modificateurs Open-Source » d'un jeu
-//   Utilisable AVANT le lancement (pré-activation persistée) comme PENDANT la
-//   partie (application / gel / restauration mémoire immédiate via /proc/pid/mem).
+//   - Affiche immédiatement les cheats intégrés au moteur (Unreal 4/5 RE-UE4SS,
+//     Unity BepInEx + UnityExplorer F7, Supergiant Lua Hades) sans table externe ;
+//   - Permet de chercher dans 9 dépôts GitHub .CT (~6 500+ tables) avec barre
+//     de recherche libre, d'importer un .CT/.json ou de scanner /proc/<pid>/mem.
 // ============================================================================
 
 use std::cell::{Cell, RefCell};
@@ -17,7 +19,7 @@ use gtk4::{
 };
 
 use crate::cheats::{
-    self, CheatEntry, CheatTarget, CheatValueType, LiveScanner, RemoteCtHit, ScanHit,
+    self, CheatEntry, CheatTarget, CheatValueType, GameEngine, LiveScanner, RemoteCtHit, ScanHit,
 };
 use crate::config::{Game, slug};
 use crate::ui::actions::UiCtx;
@@ -44,8 +46,8 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
 
     let win = Window::builder()
         .title(format!("Cheats & Modificateurs — {}", game.name))
-        .default_width(720)
-        .default_height(560)
+        .default_width(760)
+        .default_height(610)
         .modal(true)
         .build();
 
@@ -55,13 +57,12 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
     root_box.set_margin_top(14);
     root_box.set_margin_bottom(14);
 
-    // --- Bandeau d'état temps réel (avant lancement vs en cours de jeu) ---
     let live_card = GtkBox::new(Orientation::Vertical, 4);
     live_card.add_css_class("deps-card");
 
     let sum0 = cheats::summarize_game_cheats(&ctx.root, &current_game.borrow());
     let engine_lbl = Label::new(Some(&format!(
-        "Moteur détecté : {}  •  Solution 100 % open-source Linux",
+        "Moteur détecté : {}  •  Cheats open-source natifs Linux",
         sum0.engine.label()
     )));
     engine_lbl.set_xalign(0.0);
@@ -90,12 +91,12 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
             if let Some(pid) = crate::prefix::find_game_pid(&pfx, &exe_c) {
                 pid_cell.set(Some(pid));
                 lbl.set_label(&format!(
-                    "● Jeu en cours d'exécution (PID {pid}) — toute activation ou modification s'applique immédiatement en mémoire !"
+                    "● Jeu en cours d'exécution (PID {pid}) — toute activation ou modification ci-dessous s'applique en direct !"
                 ));
             } else {
                 pid_cell.set(None);
                 lbl.set_label(
-                    "⏸ Jeu arrêté — activez vos cheats maintenant : ils s'appliqueront automatiquement dès le lancement (et restent modifiables en plein jeu).",
+                    "⏸ Jeu arrêté — cochez vos cheats maintenant : ils s'activeront dès le lancement (et restent pilotables en plein jeu).",
                 );
             }
         })
@@ -106,10 +107,9 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
     live_card.append(&live_state_lbl);
     root_box.append(&live_card);
 
-    // Rafraîchissement automatique du PID en direct tant que la fenêtre est ouverte
     {
         let w_weak = win.downgrade();
-        let upd = update_live_banner.clone();
+        let upd = update_live_banner;
         gtk4::glib::timeout_add_local(Duration::from_millis(1500), move || {
             if w_weak.upgrade().is_none() {
                 return gtk4::glib::ControlFlow::Break;
@@ -119,7 +119,58 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
         });
     }
 
-    // --- Section 1 : Débloqueur moteur open-source (RE-UE4SS / BepInEx) ---
+    let feedback_lbl = Label::default();
+    feedback_lbl.set_xalign(0.0);
+    feedback_lbl.set_wrap(true);
+    feedback_lbl.add_css_class("dim-label");
+
+    // --- Section 1 : Module moteur open-source (RE-UE4SS / BepInEx+UnityExplorer / Lua) ---
+    let unlocker_sw_opt: Rc<RefCell<Option<Switch>>> = Rc::new(RefCell::new(None));
+    let deploy_engine_async: Rc<dyn Fn()> = {
+        let c = ctx.clone();
+        let cg = current_game.clone();
+        let fb = feedback_lbl.clone();
+        let eng = sum0.engine;
+        Rc::new(move || {
+            if !eng.supports_unlocker() || eng == GameEngine::SupergiantLua {
+                return;
+            }
+            fb.set_label(
+                "Téléchargement / déploiement du module moteur open-source depuis GitHub…",
+            );
+            let (tx, rx) = mpsc::channel::<Result<(), String>>();
+            let r_th = c.root.clone();
+            let exe_th = cg.borrow().exe.clone();
+            std::thread::spawn(move || {
+                let res = cheats::ensure_unlocker_installed(&r_th, &exe_th, eng)
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(res);
+            });
+            let rx = Rc::new(RefCell::new(rx));
+            let fb2 = fb.clone();
+            let c2 = c.clone();
+            let cg2 = cg.clone();
+            gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
+                match rx.borrow_mut().try_recv() {
+                    Ok(Ok(())) => {
+                        let g_snap = cg2.borrow().clone();
+                        cheats::sync_live_session_for_game(&c2.root, &g_snap);
+                        fb2.set_label("✓ Module open-source déployé et synchronisé avec le jeu.");
+                        c2.refresh();
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Ok(Err(e)) => {
+                        fb2.set_label(&format!("⚠ Déploiement différé au lancement ({e})"));
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+                }
+            });
+        })
+    };
+
     if let Some(unlocker_title) = sum0.engine.unlocker_title()
         && sum0.anticheat.is_none()
     {
@@ -134,9 +185,9 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
 
         let deployed_now = cheats::is_unlocker_deployed(&game.exe);
         let u_sub = Label::new(Some(if deployed_now {
-            "✓ Déployé à côté du jeu (console développeur & mods actifs au lancement)"
+            "✓ Installé sur ce jeu — console développeur & cheats moteurs prêts"
         } else {
-            "Télécharge depuis GitHub et active automatiquement le proxy DLL open-source au lancement"
+            "S'installe automatiquement dès que vous activez ce switch ou l'un des cheats intégrés ci-dessous"
         }));
         u_sub.set_xalign(0.0);
         u_sub.set_wrap(true);
@@ -146,18 +197,25 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
 
         let u_sw = Switch::new();
         u_sw.set_valign(Align::Center);
-        u_sw.set_active(current_game.borrow().use_engine_unlocker);
+        u_sw.set_active(
+            current_game.borrow().use_engine_unlocker
+                || cheats::has_any_builtin_enabled(&current_game.borrow()),
+        );
+        *unlocker_sw_opt.borrow_mut() = Some(u_sw.clone());
 
         u_sw.connect_state_set({
             let c = ctx.clone();
             let cg = current_game.clone();
-            let u_sub_c = u_sub.clone();
-            let eng = sum0.engine;
+            let u_sub_c = u_sub;
+            let deploy_fn = deploy_engine_async.clone();
             move |sw, active| {
                 sw.set_state(active);
                 {
                     let mut g_mut = cg.borrow_mut();
                     g_mut.use_engine_unlocker = active;
+                    if !active {
+                        g_mut.enabled_cheats.retain(|id| !cheats::is_builtin_id(id));
+                    }
                     let mut gb = c.games.borrow_mut();
                     if let Some(slot) = gb
                         .games
@@ -165,44 +223,19 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
                         .find(|x| crate::library::same_exe_path(&x.exe, &g_mut.exe))
                     {
                         slot.use_engine_unlocker = active;
+                        slot.enabled_cheats = g_mut.enabled_cheats.clone();
                     }
                     let _ = gb.save(&c.root);
                 }
                 c.refresh();
 
                 if active {
-                    u_sub_c.set_label("Téléchargement / déploiement du module open-source depuis GitHub…");
-                    let (tx, rx) = mpsc::channel::<Result<(), String>>();
-                    let r_th = c.root.clone();
-                    let exe_th = cg.borrow().exe.clone();
-                    std::thread::spawn(move || {
-                        let res = cheats::ensure_unlocker_installed(&r_th, &exe_th, eng)
-                            .map(|_| ())
-                            .map_err(|e| format!("{e:#}"));
-                        let _ = tx.send(res);
-                    });
-                    let rx = Rc::new(RefCell::new(rx));
-                    let sub2 = u_sub_c.clone();
-                    let c2 = c.clone();
-                    gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
-                        match rx.borrow_mut().try_recv() {
-                            Ok(Ok(())) => {
-                                sub2.set_label("✓ Déployé avec succès — actif dès le prochain lancement du jeu.");
-                                c2.refresh();
-                                gtk4::glib::ControlFlow::Break
-                            }
-                            Ok(Err(e)) => {
-                                sub2.set_label(&format!("⚠ Déploiement différé au lancement ({e})"));
-                                gtk4::glib::ControlFlow::Break
-                            }
-                            Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-                            Err(TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
-                        }
-                    });
+                    u_sub_c.set_label("✓ Activé — déploiement du module open-source…");
+                    deploy_fn();
                 } else {
                     let removed = cheats::remove_deployed_unlocker(&cg.borrow().exe).unwrap_or(0);
                     u_sub_c.set_label(&format!(
-                        "Désactivé ({removed} fichier(s) proxy retiré(s) proprement)."
+                        "Désactivé ({removed} fichier(s) retiré(s) proprement)."
                     ));
                     c.refresh();
                 }
@@ -215,83 +248,119 @@ pub fn open_cheats_window(ctx: &UiCtx, game: &Game) -> Window {
         root_box.append(&unlocker_card);
     }
 
-    // --- Section 2 : Tables de cheats ouvertes (.CT / .json) ---
+    // --- Section 2 : Barre d'actions & liste unifiée (Cheats intégrés + Tables .CT/.json) ---
     let bar_row = GtkBox::new(Orientation::Horizontal, 8);
-    let sec_title = Label::new(Some("Cheats mémoire (.CT / .json) :"));
+    let sec_title = Label::new(Some("Cheats activables (avant ou pendant le jeu) :"));
     sec_title.set_xalign(0.0);
     sec_title.set_hexpand(true);
     sec_title.add_css_class("heading");
 
-    let gh_btn = Button::with_label("🌐 Tables .CT GitHub");
-    gh_btn.set_tooltip_text(Some(
-        "Rechercher et télécharger une table .CT open-source dans les dépôts communautaires GitHub",
-    ));
+    let gh_btn = Button::with_label("🌐 Chercher table .CT (GitHub)");
     let import_btn = Button::with_label("📂 Importer .CT / .json…");
-    import_btn.set_tooltip_text(Some(
-        "Importer une table Cheat Engine (.CT XML) ou Copy Launcher (.json) locale",
-    ));
     bar_row.append(&sec_title);
     bar_row.append(&gh_btn);
     bar_row.append(&import_btn);
     root_box.append(&bar_row);
 
-    // Zone pliable des résultats GitHub
-    let gh_results_box = GtkBox::new(Orientation::Vertical, 6);
-    gh_results_box.set_visible(false);
-    gh_results_box.add_css_class("deps-card");
-    root_box.append(&gh_results_box);
+    // Panneau de recherche GitHub interactif (9 dépôts, barre de filtre libre)
+    let gh_panel = GtkBox::new(Orientation::Vertical, 6);
+    gh_panel.set_visible(false);
+    gh_panel.add_css_class("deps-card");
+    let gh_search_row = GtkBox::new(Orientation::Horizontal, 6);
+    let gh_query_entry = Entry::new();
+    gh_query_entry.set_hexpand(true);
+    gh_query_entry.set_text(&game.name);
+    gh_query_entry.set_placeholder_text(Some("Titre du jeu ou mot-clé (ex : ff7, hogwarts, drg)…"));
+    let gh_go_btn = Button::with_label("🔎 Chercher");
+    gh_go_btn.add_css_class("suggested-action");
+    let gh_hide_btn = Button::with_label("✕");
+    gh_search_row.append(&gh_query_entry);
+    gh_search_row.append(&gh_go_btn);
+    gh_search_row.append(&gh_hide_btn);
+    let gh_results_box = GtkBox::new(Orientation::Vertical, 5);
+    gh_panel.append(&gh_search_row);
+    gh_panel.append(&gh_results_box);
+    root_box.append(&gh_panel);
 
-    // Liste défilante des switches de cheats disponibles
+    gh_hide_btn.connect_clicked({
+        let gp = gh_panel.clone();
+        move |_| gp.set_visible(false)
+    });
+
     let entries_vbox = GtkBox::new(Orientation::Vertical, 6);
     let scroll = ScrolledWindow::new();
     scroll.set_vexpand(true);
-    scroll.set_min_content_height(170);
+    scroll.set_min_content_height(195);
     scroll.set_child(Some(&entries_vbox));
     root_box.append(&scroll);
 
-    let feedback_lbl = Label::default();
-    feedback_lbl.set_xalign(0.0);
-    feedback_lbl.set_wrap(true);
-    feedback_lbl.add_css_class("dim-label");
-
     let rebuild_entries: Rc<dyn Fn()> = {
-        let ev = entries_vbox.clone();
+        let ev = entries_vbox;
         let c = ctx.clone();
         let cg = current_game.clone();
         let fb = feedback_lbl.clone();
+        let usw = unlocker_sw_opt;
+        let deploy_fn = deploy_engine_async;
         let locked = sum0.anticheat.is_some();
+        let eng = sum0.engine;
         Rc::new(move || {
             while let Some(ch) = ev.first_child() {
                 ev.remove(&ch);
             }
             let exe = cg.borrow().exe.clone();
-            let entries = cheats::load_all_local_entries(&c.root, &exe);
+            let builtins = cheats::builtin_entries_for_engine(eng);
+            let local_entries = cheats::load_all_local_entries(&c.root, &exe);
             let overrides = cheats::load_value_overrides(&c.root, &exe);
 
-            if entries.is_empty() {
+            let rctx = EntryRowCtx {
+                ctx: &c,
+                current_game: &cg,
+                overrides: &overrides,
+                locked,
+                feedback: &fb,
+                unlocker_sw: &usw,
+                deploy_engine: &deploy_fn,
+            };
+
+            if !builtins.is_empty() {
+                let cap = Label::new(Some(&format!(
+                    "✨ Cheats intégrés automatiquement pour {} (sans table .CT externe) :",
+                    eng.label()
+                )));
+                cap.set_xalign(0.0);
+                cap.add_css_class("field-caption");
+                ev.append(&cap);
+                for entry in &builtins {
+                    ev.append(&build_cheat_entry_row(entry, &rctx));
+                }
+            }
+
+            if !local_entries.is_empty() {
+                let cap = Label::new(Some("📋 Tables .CT / .json & adresses personnalisées :"));
+                cap.set_xalign(0.0);
+                cap.set_margin_top(6);
+                cap.add_css_class("field-caption");
+                ev.append(&cap);
+                for entry in &local_entries {
+                    ev.append(&build_cheat_entry_row(entry, &rctx));
+                }
+            } else if builtins.is_empty() {
                 let empty = Label::new(Some(
-                    "Aucune table .CT ou .json installée pour ce jeu.\n\
-Cliquez sur « 🌐 Tables .CT GitHub » pour chercher dans les dépôts open-source, \
-importez un fichier .CT, ou utilisez le scanner mémoire temps réel ci-dessous pendant la partie.",
+                    "Ce jeu utilise un moteur propriétaire personnalisé (ni Unreal Engine, ni Unity).\n\
+• Cliquez sur « 🌐 Chercher table .CT (GitHub) » ou « 📂 Importer .CT / .json… » si vous avez une table ;\n\
+• Ou lancez le jeu et ouvrez le « 🔬 Scanner mémoire temps réel » ci-dessous pour trouver et figer votre Or, vos PV ou vos Munitions en quelques secondes !",
                 ));
                 empty.set_xalign(0.0);
                 empty.set_wrap(true);
                 empty.add_css_class("dim-label");
-                empty.set_margin_top(12);
-                empty.set_margin_bottom(12);
+                empty.set_margin_top(10);
+                empty.set_margin_bottom(10);
                 ev.append(&empty);
-                return;
-            }
-
-            for entry in entries {
-                let row = build_cheat_entry_row(&c, &cg, &entry, &overrides, locked, &fb);
-                ev.append(&row);
             }
         })
     };
     rebuild_entries();
 
-    // Bouton d'importation locale .CT / .json
     import_btn.connect_clicked({
         let w = win.clone();
         let c = ctx.clone();
@@ -315,11 +384,16 @@ importez un fichier .CT, ou utilisez le scanner mémoire temps réel ci-dessous 
                     {
                         let exe = cg2.borrow().exe.clone();
                         match cheats::import_cheat_file(&c2.root, &exe, &src) {
-                            Ok((dst, count)) => {
-                                fb2.set_label(&format!(
-                                    "✓ Table importée ({count} cheat(s) prêt(s)) : {}",
-                                    dst.file_name().unwrap_or_default().to_string_lossy()
-                                ));
+                            Ok((_dst, count, adv)) => {
+                                if count > 0 {
+                                    fb2.set_label(&format!(
+                                        "✓ Table importée : {count} cheat(s) direct(s) ajouté(s)."
+                                    ));
+                                } else {
+                                    fb2.set_label(&format!(
+                                        "ℹ Table enregistrée ({adv} script(s) Auto-Assembler x86_64 avancés détectés — privilégiez les cheats moteurs intégrés ci-dessus ou le scanner mémoire live)."
+                                    ));
+                                }
                                 reb2();
                                 c2.refresh();
                             }
@@ -331,41 +405,46 @@ importez un fichier .CT, ou utilisez le scanner mémoire temps réel ci-dessous 
         }
     });
 
-    // Bouton de recherche dans les dépôts GitHub .CT open-source
-    gh_btn.connect_clicked({
-        let gh_box = gh_results_box.clone();
+    let run_gh_search: Rc<dyn Fn()> = {
+        let gp = gh_panel.clone();
+        let gh_box = gh_results_box;
+        let q_entry = gh_query_entry.clone();
+        let go_btn = gh_go_btn.clone();
         let c = ctx.clone();
         let cg = current_game.clone();
         let reb = rebuild_entries.clone();
         let fb = feedback_lbl.clone();
-        move |btn| {
-            btn.set_sensitive(false);
+        Rc::new(move || {
+            gp.set_visible(true);
+            go_btn.set_sensitive(false);
             while let Some(ch) = gh_box.first_child() {
                 gh_box.remove(&ch);
             }
-            gh_box.set_visible(true);
             let wait_row = GtkBox::new(Orientation::Horizontal, 8);
             let sp = Spinner::new();
             sp.start();
             let wl = Label::new(Some(
-                "Recherche dans les dépôts GitHub open-source (Hexorg, MBRKiNG, sub1to…)",
+                "Indexation des 9 dépôts GitHub open-source (~6 500 tables .CT)…",
             ));
             wl.set_xalign(0.0);
             wait_row.append(&sp);
             wait_row.append(&wl);
             gh_box.append(&wait_row);
 
+            let query = q_entry.text().trim().to_string();
+            let use_exe = query.eq_ignore_ascii_case(&cg.borrow().name);
+            let exe_opt = use_exe.then(|| cg.borrow().exe.clone());
             let (tx, rx) = mpsc::channel::<Result<Vec<RemoteCtHit>, String>>();
             let r_th = c.root.clone();
-            let gname = cg.borrow().name.clone();
             std::thread::spawn(move || {
-                let res = cheats::refresh_remote_index_and_search(&r_th, &gname)
-                    .map_err(|e| format!("{e:#}"));
+                let res =
+                    cheats::refresh_remote_index_and_search(&r_th, &query, exe_opt.as_deref())
+                        .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(res);
             });
 
             let rx = Rc::new(RefCell::new(rx));
-            let btn2 = btn.clone();
+            let go2 = go_btn.clone();
             let gh_box2 = gh_box.clone();
             let c2 = c.clone();
             let cg2 = cg.clone();
@@ -374,22 +453,34 @@ importez un fichier .CT, ou utilisez le scanner mémoire temps réel ci-dessous 
             gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
                 match rx.borrow_mut().try_recv() {
                     Ok(res) => {
-                        btn2.set_sensitive(true);
+                        go2.set_sensitive(true);
                         c2.refresh();
                         populate_github_hits(&gh_box2, res, &c2, &cg2, &reb2, &fb2);
                         gtk4::glib::ControlFlow::Break
                     }
                     Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
                     Err(TryRecvError::Disconnected) => {
-                        btn2.set_sensitive(true);
+                        go2.set_sensitive(true);
                         gtk4::glib::ControlFlow::Break
                     }
                 }
             });
-        }
+        })
+    };
+
+    gh_btn.connect_clicked({
+        let f = run_gh_search.clone();
+        move |_| f()
+    });
+    gh_go_btn.connect_clicked({
+        let f = run_gh_search.clone();
+        move |_| f()
+    });
+    gh_query_entry.connect_activate({
+        let f = run_gh_search;
+        move |_| f()
     });
 
-    // --- Section 3 : Scanner mémoire Linux temps réel (/proc/<pid>/mem) ---
     if sum0.anticheat.is_none() {
         let scanner_exp = build_live_scanner_expander(
             ctx,
@@ -430,19 +521,26 @@ importez un fichier .CT, ou utilisez le scanner mémoire temps réel ci-dessous 
     win
 }
 
-fn build_cheat_entry_row(
-    ctx: &UiCtx,
-    current_game: &Rc<RefCell<Game>>,
-    entry: &CheatEntry,
-    overrides: &std::collections::HashMap<String, String>,
+struct EntryRowCtx<'a> {
+    ctx: &'a UiCtx,
+    current_game: &'a Rc<RefCell<Game>>,
+    overrides: &'a std::collections::HashMap<String, String>,
     locked: bool,
-    feedback: &Label,
-) -> GtkBox {
+    feedback: &'a Label,
+    unlocker_sw: &'a Rc<RefCell<Option<Switch>>>,
+    deploy_engine: &'a Rc<dyn Fn()>,
+}
+
+fn build_cheat_entry_row(entry: &CheatEntry, rctx: &EntryRowCtx<'_>) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 8);
     row.add_css_class("deps-card");
 
     let badge = Label::new(Some(entry.kind_badge()));
-    badge.add_css_class("list-meta-pill-cheats");
+    badge.add_css_class(if cheats::is_builtin_id(&entry.id) {
+        "list-meta-pill-cheats-active"
+    } else {
+        "list-meta-pill-cheats"
+    });
     badge.set_valign(Align::Center);
 
     let desc = Label::new(Some(&entry.description));
@@ -460,21 +558,22 @@ fn build_cheat_entry_row(
         val_entry.set_max_width_chars(12);
         val_entry.set_valign(Align::Center);
         val_entry.set_tooltip_text(Some(&format!(
-            "Valeur cible ({}) maintenue tant que ce cheat est activé (Entrée pour appliquer)",
+            "Valeur cible ({}) — appuyez sur Entrée pour appliquer",
             vtype.short_label()
         )));
-        let init_val = overrides
+        let init_val = rctx
+            .overrides
             .get(&entry.id)
             .map(String::as_str)
             .unwrap_or(def_val);
         val_entry.set_text(init_val);
-        val_entry.set_sensitive(!locked);
+        val_entry.set_sensitive(!rctx.locked);
 
         val_entry.connect_activate({
-            let c = ctx.clone();
-            let cg = current_game.clone();
+            let c = rctx.ctx.clone();
+            let cg = rctx.current_game.clone();
             let eid = entry.id.clone();
-            let fb = feedback.clone();
+            let fb = rctx.feedback.clone();
             move |e| {
                 let txt = e.text().trim().to_string();
                 if let Err(err) = vtype.parse_to_le_bytes(&txt) {
@@ -492,8 +591,9 @@ fn build_cheat_entry_row(
 
     let sw = Switch::new();
     sw.set_valign(Align::Center);
-    sw.set_sensitive(!locked);
-    let is_on = current_game
+    sw.set_sensitive(!rctx.locked);
+    let is_on = rctx
+        .current_game
         .borrow()
         .enabled_cheats
         .iter()
@@ -501,18 +601,28 @@ fn build_cheat_entry_row(
     sw.set_active(is_on);
 
     sw.connect_state_set({
-        let c = ctx.clone();
-        let cg = current_game.clone();
+        let c = rctx.ctx.clone();
+        let cg = rctx.current_game.clone();
         let eid = entry.id.clone();
         let edesc = entry.description.clone();
-        let fb = feedback.clone();
+        let fb = rctx.feedback.clone();
+        let usw = rctx.unlocker_sw.clone();
+        let deploy_fn = rctx.deploy_engine.clone();
         move |s, active| {
             s.set_state(active);
+            let is_builtin = cheats::is_builtin_id(&eid);
+            let mut need_deploy = false;
             let g_snap = {
                 let mut gm = cg.borrow_mut();
                 if active {
                     if !gm.enabled_cheats.iter().any(|x| x == &eid) {
                         gm.enabled_cheats.push(eid.clone());
+                    }
+                    if is_builtin {
+                        if !gm.use_engine_unlocker || !cheats::is_unlocker_deployed(&gm.exe) {
+                            need_deploy = true;
+                        }
+                        gm.use_engine_unlocker = true;
                     }
                 } else {
                     gm.enabled_cheats.retain(|x| x != &eid);
@@ -524,10 +634,22 @@ fn build_cheat_entry_row(
                     .find(|x| crate::library::same_exe_path(&x.exe, &gm.exe))
                 {
                     slot.enabled_cheats = gm.enabled_cheats.clone();
+                    slot.use_engine_unlocker = gm.use_engine_unlocker;
                 }
                 let _ = gb.save(&c.root);
                 gm.clone()
             };
+
+            if is_builtin
+                && active
+                && let Some(ref main_sw) = *usw.borrow()
+            {
+                main_sw.set_state(true);
+                main_sw.set_active(true);
+            }
+            if need_deploy {
+                deploy_fn();
+            }
             cheats::sync_live_session_for_game(&c.root, &g_snap);
             c.refresh();
             fb.set_label(&if active {
@@ -563,7 +685,8 @@ fn populate_github_hits(
         }
         Ok(hits) if hits.is_empty() => {
             let lbl = Label::new(Some(
-                "Aucune table .CT pré-construite trouvée pour ce titre dans les dépôts GitHub indexés — vous pouvez importer n'importe quel fichier .CT local ou utiliser le scanner mémoire ci-dessous.",
+                "Aucune table .CT trouvée pour ces mots-clés dans les 9 dépôts GitHub indexés.\n\
+💡 Astuce : utilisez directement les « ✨ Cheats intégrés » ci-dessous (actifs sans table .CT sur Unreal Engine, Unity et Hades), essayez un mot-clé court dans le champ ci-dessus, ou ouvrez le « 🔬 Scanner mémoire temps réel » en jeu.",
             ));
             lbl.set_xalign(0.0);
             lbl.set_wrap(true);
@@ -571,12 +694,13 @@ fn populate_github_hits(
             gh_box.append(&lbl);
         }
         Ok(hits) => {
-            for hit in hits.into_iter().take(6) {
+            for hit in hits.into_iter().take(8) {
                 let r = GtkBox::new(Orientation::Horizontal, 8);
-                let title = Label::new(Some(&format!("{} ({})", hit.title, hit.repo)));
+                let title = Label::new(Some(&format!("{}  —  {}", hit.title, hit.repo)));
                 title.set_xalign(0.0);
                 title.set_hexpand(true);
                 title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                title.set_tooltip_text(Some(&hit.path));
                 let dl_btn = Button::with_label("⬇ Installer");
                 dl_btn.add_css_class("suggested-action");
 
@@ -586,11 +710,10 @@ fn populate_github_hits(
                     let h = hit.clone();
                     let reb = rebuild_entries.clone();
                     let fb = feedback.clone();
-                    let gb = gh_box.clone();
                     move |b| {
                         b.set_sensitive(false);
                         fb.set_label(&format!("Téléchargement de « {} »…", h.title));
-                        let (tx, rx) = mpsc::channel::<Result<(PathBuf, usize), String>>();
+                        let (tx, rx) = mpsc::channel::<Result<(PathBuf, usize, usize), String>>();
                         let r_th = c.root.clone();
                         let h_th = h.clone();
                         let exe_th = exe.clone();
@@ -604,27 +727,31 @@ fn populate_github_hits(
                         let c2 = c.clone();
                         let reb2 = reb.clone();
                         let fb2 = fb.clone();
-                        let gb2 = gb.clone();
-                        gtk4::glib::timeout_add_local(Duration::from_millis(120), move || match rx
-                            .borrow_mut()
-                            .try_recv()
-                        {
-                            Ok(Ok((_p, cnt))) => {
-                                gb2.set_visible(false);
-                                fb2.set_label(&format!(
-                                    "✓ Table GitHub installée ({cnt} entrée(s) compatible(s))."
-                                ));
-                                reb2();
-                                c2.refresh();
-                                gtk4::glib::ControlFlow::Break
+                        gtk4::glib::timeout_add_local(Duration::from_millis(120), move || {
+                            match rx.borrow_mut().try_recv() {
+                                Ok(Ok((_p, cnt, adv))) => {
+                                    b2.set_label("✓ Installée");
+                                    if cnt > 0 {
+                                        fb2.set_label(&format!(
+                                            "✓ Table GitHub installée ({cnt} entrée(s) mémoire prête(s))."
+                                        ));
+                                    } else {
+                                        fb2.set_label(&format!(
+                                            "✓ Table enregistrée dans le dossier cheats du jeu ({adv} script(s) Auto-Assembler x86_64 détectés — utilisez les cheats moteurs intégrés ou le scanner live)."
+                                        ));
+                                    }
+                                    reb2();
+                                    c2.refresh();
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Ok(Err(e)) => {
+                                    b2.set_sensitive(true);
+                                    fb2.set_label(&format!("⚠ Téléchargement impossible : {e}"));
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                                Err(TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
                             }
-                            Ok(Err(e)) => {
-                                b2.set_sensitive(true);
-                                fb2.set_label(&format!("⚠ Table non compatible : {e}"));
-                                gtk4::glib::ControlFlow::Break
-                            }
-                            Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-                            Err(TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
                         });
                     }
                 });
@@ -645,7 +772,7 @@ fn build_live_scanner_expander(
     feedback: &Label,
 ) -> Expander {
     let exp = Expander::new(Some(
-        "🔬 Scanner mémoire temps réel (/proc/<pid>/mem — chercher & figer une valeur en jeu)",
+        "🔬 Scanner mémoire temps réel (/proc/<pid>/mem — chercher & figer Or / PV / Munitions en jeu)",
     ));
     let vbox = GtkBox::new(Orientation::Vertical, 8);
     vbox.set_margin_top(8);
@@ -655,7 +782,7 @@ fn build_live_scanner_expander(
     type_dd.set_selected(0);
 
     let val_entry = Entry::new();
-    val_entry.set_placeholder_text(Some("Valeur actuelle (ex : 100)"));
+    val_entry.set_placeholder_text(Some("Valeur actuelle en jeu (ex : 100)"));
     val_entry.set_hexpand(true);
 
     let first_btn = Button::with_label("1er Scan");
@@ -671,7 +798,7 @@ fn build_live_scanner_expander(
     vbox.append(&ctrl_row);
 
     let hits_info = Label::new(Some(
-        "Lancez le jeu, saisissez une valeur visible (or, PV, munitions), cliquez sur « 1er Scan », faites varier la valeur en jeu puis cliquez sur « Affiner ».",
+        "Fonctionne sur 100 % des jeux solo : lancez la partie, saisissez une valeur visible (or, PV, munitions), cliquez sur « 1er Scan », faites varier la valeur en jeu puis cliquez sur « Affiner ».",
     ));
     hits_info.set_xalign(0.0);
     hits_info.set_wrap(true);
@@ -844,7 +971,7 @@ fn build_live_scanner_expander(
 
     next_btn.connect_clicked({
         let lp = live_pid.clone();
-        let td = type_dd.clone();
+        let td = type_dd;
         let ve = val_entry;
         let cands = candidates.clone();
         let hi = hits_info.clone();

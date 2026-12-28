@@ -367,6 +367,7 @@ impl ActivePatchTracker {
                         }
                     }
                 }
+                CheatTarget::EngineBuiltin { .. } => {}
             }
         }
         Ok(ok_count)

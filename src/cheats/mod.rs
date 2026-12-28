@@ -1,11 +1,13 @@
 // ============================================================================
 // cheats/mod.rs — orchestration unifiée de la solution de cheats open-source :
-//   1. Débloqueurs moteur open-source (RE-UE4SS MIT / BepInEx LGPL) ;
-//   2. Tables ouvertes `.CT` (Cheat Engine XML) & `.json` locales ou GitHub ;
+//   1. Cheats moteurs intégrés prêts à l'emploi (`builtin_mods.rs` : Unreal 4/5
+//      via RE-UE4SS Lua temps réel, Unity via BepInEx + UnityExplorer F7, Hades Lua) ;
+//   2. Tables ouvertes `.CT` (Cheat Engine XML) & `.json` locales ou GitHub (9 dépôts) ;
 //   3. Moteur mémoire & scanner Linux temps réel (`/proc/<pid>/mem`), activable
 //      aussi bien AVANT le lancement que PENDANT la partie.
 // ============================================================================
 
+pub mod builtin_mods;
 pub mod catalog;
 pub mod ct_parser;
 pub mod engine_hooks;
@@ -18,6 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub use builtin_mods::{
+    builtin_entries_for_engine, has_any_builtin_enabled, is_builtin_id, sync_builtin_live_state,
+};
 pub use catalog::{
     RemoteCtHit, cached_remote_hits_for_game, download_remote_ct, import_cheat_file,
     load_all_local_entries, refresh_remote_index_and_search, save_custom_entry,
@@ -40,18 +45,17 @@ pub struct GameCheatSummary {
     pub engine: GameEngine,
     pub anticheat: Option<&'static str>,
     pub unlocker_deployed: bool,
+    pub builtin_entries_count: usize,
     pub local_entries_count: usize,
     pub remote_tables_cached: usize,
     pub active_count: usize,
 }
 
 impl GameCheatSummary {
-    /// Indique si le jeu affiche la pastille `🎮 Cheats dispo` sur sa carte / ligne :
-    /// aucun anti-cheat bloquant ET (moteur Unreal/Unity compatible débloqueur open-source,
-    /// ou table `.CT`/`.json` locale présente, ou table GitHub ouverte détectée en cache).
     pub fn is_compatible(&self) -> bool {
         self.anticheat.is_none()
             && (self.engine.supports_unlocker()
+                || self.builtin_entries_count > 0
                 || self.local_entries_count > 0
                 || self.remote_tables_cached > 0)
     }
@@ -61,32 +65,40 @@ pub fn summarize_game_cheats(root: &AppRoot, game: &Game) -> GameCheatSummary {
     let engine = detect_game_engine(&game.exe);
     let anticheat = detect_anticheat(&game.exe);
     let unlocker_deployed = is_unlocker_deployed(&game.exe);
+    let builtins = builtin_entries_for_engine(engine);
+    let builtin_entries_count = builtins.len();
     let local_entries = load_all_local_entries(root, &game.exe);
     let local_entries_count = local_entries.len();
-    let remote_tables_cached = cached_remote_hits_for_game(root, &game.name).len();
+    let remote_tables_cached = cached_remote_hits_for_game(root, &game.name, Some(&game.exe)).len();
 
     let valid_enabled = game
         .enabled_cheats
         .iter()
-        .filter(|id| local_entries.iter().any(|e| &e.id == *id))
+        .filter(|id| {
+            builtins.iter().any(|b| &b.id == *id) || local_entries.iter().any(|e| &e.id == *id)
+        })
         .count();
+
     let active_count = if anticheat.is_some() {
         0
+    } else if valid_enabled > 0 {
+        valid_enabled
     } else {
-        valid_enabled + usize::from(game.use_engine_unlocker && engine.supports_unlocker())
+        usize::from(game.use_engine_unlocker && engine.supports_unlocker())
     };
 
     GameCheatSummary {
         engine,
         anticheat,
         unlocker_deployed,
+        builtin_entries_count,
         local_entries_count,
         remote_tables_cached,
         active_count,
     }
 }
 
-/// Prépare les hooks pré-lancement (RE-UE4SS / BepInEx) avant l'exécution Proton/Wine.
+/// Prépare les hooks pré-lancement (RE-UE4SS + mod Lua, BepInEx + UnityExplorer, Hades Lua).
 pub fn prepare_prelaunch_hooks(root: &AppRoot, game: &Game) -> Result<Vec<(String, String)>> {
     engine_hooks::sync_prelaunch_hooks(root, game)
 }
@@ -117,7 +129,7 @@ pub fn save_value_override(root: &AppRoot, exe: &Path, entry_id: &str, value: &s
 }
 
 // ============================================================================
-// Gestionnaire de sessions mémoire temps réel (avant lancement & en plein jeu)
+// Gestionnaire de sessions mémoire & mods temps réel
 // ============================================================================
 
 struct SharedSessionConfig {
@@ -137,21 +149,27 @@ fn sessions_registry() -> &'static Mutex<HashMap<String, Arc<LiveSessionHandle>>
     REG.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Synchronise immédiatement le worker mémoire temps réel d'un jeu :
-/// - si un worker tourne déjà pour ce jeu, met à jour à chaud ses cheats actifs
-///   (ce qui applique les nouveaux cheats ou restaure les patchs AOB décochés en < 150 ms) ;
-/// - sinon, si des cheats mémoire sont activés, démarre le worker qui s'attache au PID
-///   du jeu dès qu'il est présent dans le préfixe Proton/Wine.
+/// Synchronise immédiatement à la fois :
+/// 1. Les cheats moteurs intégrés (`live_cheats.cfg` pour RE-UE4SS en plein jeu,
+///    `com.sinai.unityexplorer.cfg` pour Unity, ou `CopyLauncherCheats.lua` pour Hades) ;
+/// 2. Le worker `/proc/<pid>/mem` pour les tables `.CT` / `.json` et adresses du scanner.
 pub fn sync_live_session_for_game(root: &AppRoot, game: &Game) {
     if detect_anticheat(&game.exe).is_some() {
         stop_live_session(&game.exe);
         return;
     }
 
+    let overrides = load_value_overrides(root, &game.exe);
+    let _ = sync_builtin_live_state(game, &overrides);
+
     let key = root.resolve_game_key(&game.exe);
     let entries = load_all_local_entries(root, &game.exe);
-    let overrides = load_value_overrides(root, &game.exe);
-    let enabled_ids = game.enabled_cheats.clone();
+    let mem_enabled_ids: Vec<String> = game
+        .enabled_cheats
+        .iter()
+        .filter(|id| !is_builtin_id(id))
+        .cloned()
+        .collect();
 
     let mut reg = sessions_registry()
         .lock()
@@ -160,7 +178,7 @@ pub fn sync_live_session_for_game(root: &AppRoot, game: &Game) {
     if let Some(existing) = reg.get(&key) {
         if !existing.stop.load(Ordering::Relaxed) {
             let mut st = existing.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.enabled_ids = enabled_ids;
+            st.enabled_ids = mem_enabled_ids;
             st.overrides = overrides;
             st.entries = entries;
             return;
@@ -168,14 +186,14 @@ pub fn sync_live_session_for_game(root: &AppRoot, game: &Game) {
         reg.remove(&key);
     }
 
-    if enabled_ids.is_empty() || entries.is_empty() {
+    if mem_enabled_ids.is_empty() || entries.is_empty() {
         return;
     }
 
     let handle = Arc::new(LiveSessionHandle {
         exe_path: game.exe.clone(),
         state: Mutex::new(SharedSessionConfig {
-            enabled_ids,
+            enabled_ids: mem_enabled_ids,
             overrides,
             entries,
         }),
@@ -191,8 +209,6 @@ pub fn sync_live_session_for_game(root: &AppRoot, game: &Game) {
     });
 }
 
-/// Arrête proprement le worker temps réel d'un jeu (et restaure les octets originaux
-/// si le processus existe encore).
 pub fn stop_live_session(exe: &Path) {
     let reg = sessions_registry()
         .lock()

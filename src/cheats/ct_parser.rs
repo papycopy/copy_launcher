@@ -163,6 +163,11 @@ pub enum CheatTarget {
         patch_offset: usize,
         enable_bytes: Vec<u8>,
     },
+    /// Cheat natif piloté par le mod open-source du moteur (RE-UE4SS Lua, UnityExplorer, Hades Lua).
+    EngineBuiltin {
+        value_type: Option<CheatValueType>,
+        default_value: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +183,7 @@ impl CheatEntry {
             CheatTarget::PointerChain { .. } => "Pointeur",
             CheatTarget::AbsoluteAddr { .. } => "Adresse",
             CheatTarget::AobPatch { .. } => "Patch AOB",
+            CheatTarget::EngineBuiltin { .. } => "Moteur",
         }
     }
 
@@ -185,6 +191,7 @@ impl CheatEntry {
         match &self.target {
             CheatTarget::PointerChain { value_type, .. }
             | CheatTarget::AbsoluteAddr { value_type, .. } => Some(*value_type),
+            CheatTarget::EngineBuiltin { value_type, .. } => *value_type,
             CheatTarget::AobPatch { .. } => None,
         }
     }
@@ -193,6 +200,7 @@ impl CheatEntry {
         match &self.target {
             CheatTarget::PointerChain { default_value, .. }
             | CheatTarget::AbsoluteAddr { default_value, .. } => Some(default_value.as_str()),
+            CheatTarget::EngineBuiltin { default_value, .. } => default_value.as_deref(),
             CheatTarget::AobPatch { .. } => None,
         }
     }
@@ -203,6 +211,8 @@ pub struct CheatTable {
     pub title: String,
     pub source: String,
     pub entries: Vec<CheatEntry>,
+    #[serde(default)]
+    pub advanced_scripts_skipped: usize,
 }
 
 /// Charge un fichier `.ct` (Cheat Engine XML) ou `.json` (table ouverte Copy Launcher).
@@ -240,7 +250,8 @@ pub fn parse_ct_xml(xml: &str, source_name: &str) -> Result<CheatTable> {
 
     let mut entries = Vec::new();
     let mut idx = 0usize;
-    extract_cheat_entries_recursive(xml, source_name, &mut idx, &mut entries);
+    let mut skipped = 0usize;
+    extract_cheat_entries_recursive(xml, source_name, &mut idx, &mut skipped, &mut entries);
 
     Ok(CheatTable {
         title: source_name
@@ -249,6 +260,7 @@ pub fn parse_ct_xml(xml: &str, source_name: &str) -> Result<CheatTable> {
             .to_string(),
         source: source_name.to_string(),
         entries,
+        advanced_scripts_skipped: skipped,
     })
 }
 
@@ -256,6 +268,7 @@ fn extract_cheat_entries_recursive(
     s: &str,
     source_name: &str,
     counter: &mut usize,
+    skipped_scripts: &mut usize,
     out: &mut Vec<CheatEntry>,
 ) {
     let open_tag = "<CheatEntry>";
@@ -269,8 +282,6 @@ fn extract_cheat_entries_recursive(
         };
         let block = &s[block_start..block_end];
 
-        // Si cette entrée contient des sous-entrées `<CheatEntries>`, on sépare l'en-tête
-        // propre de l'entrée parente de la sous-arborescence.
         let header_part = if letces_pos(block) {
             let sub_idx = block.find("<CheatEntries>").unwrap_or(block.len());
             &block[..sub_idx]
@@ -281,6 +292,10 @@ fn extract_cheat_entries_recursive(
         if let Some(entry) = parse_single_ct_entry(header_part, source_name, *counter) {
             *counter += 1;
             out.push(entry);
+        } else if xml_tag_value(header_part, "VariableType")
+            .is_some_and(|vt| vt.eq_ignore_ascii_case("Auto Assembler Script"))
+        {
+            *skipped_scripts += 1;
         }
 
         if let Some(sub_start) = block.find("<CheatEntries>")
@@ -295,6 +310,7 @@ fn extract_cheat_entries_recursive(
                 &block[sub_start + "<CheatEntries>".len()..sub_end],
                 source_name,
                 counter,
+                skipped_scripts,
                 out,
             );
         }

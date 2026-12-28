@@ -187,6 +187,10 @@ Dossier de données par défaut : ~/.copy_launcher (modifiable via « 📁 Donn�
                         "non"
                     }
                 );
+                println!(
+                    "Cheats intégrés: {} option(s) moteur prête(s)",
+                    summary.builtin_entries_count
+                );
                 println!("Tables locales : {} entrée(s)", summary.local_entries_count);
                 println!(
                     "Tables GitHub  : {} détectée(s) en cache",

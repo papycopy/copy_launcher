@@ -1,7 +1,7 @@
 # Maintainer: Julien <julien@depoa.julien68.fr>
 pkgname=copy_launcher
-pkgver=1.3.0_testing.1
-_tagver=1.3.0-testing.1
+pkgver=1.3.0_testing.2
+_tagver=1.3.0-testing.2
 pkgrel=1
 pkgdesc="Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et cheats open-source"
 arch=('x86_64')
