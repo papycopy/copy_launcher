@@ -5,17 +5,26 @@
   <project_license>GPL-3.0-or-later</project_license>
   <developer id="fr.julien68"><name>Julien</name></developer>
   <name>Copy Launcher</name>
-  <summary>Lanceur de jeux Windows (Proton/Wine) avec préfixes indépendants par jeu</summary>
-  <summary xml:lang="en">Windows game launcher (Proton/Wine) with per-game independent prefixes</summary>
+  <summary>Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes indépendants par jeu</summary>
+  <summary xml:lang="en">GTK4 Windows game launcher (Proton/UMU/Wine) with per-game isolated prefixes</summary>
   <icon type="stock">copy_launcher</icon>
-  <url type="homepage">https://depoa.julien68.fr/Linuxon/copy_launcher</url>
+  <url type="homepage">https://github.com/papycopy/copy_launcher</url>
+  <url type="bugtracker">https://github.com/papycopy/copy_launcher/issues</url>
+  <url type="vcs-browser">https://github.com/papycopy/copy_launcher</url>
   <content_rating type="oars-1.1"/>
   <pkgname>copy_launcher</pkgname>
   <launchable type="desktop-id">copy_launcher.desktop</launchable>
   <description>
-    <p>Copy Launcher is a GTK4 graphical launcher for Windows games (.exe) running through Proton or Wine. Each game gets its own isolated prefix under the launcher's data folder. It can scan Steam, Heroic and Faugus libraries, download FLiNG trainers, install WeMod, and synchronise save files with the game's Steam prefix. The data folder (games.json, prefixes/, trainers/, wemod/) can be chosen and moved to another location.</p>
-    <p xml:lang="fr">Copy Launcher est un lanceur graphique GTK4 pour jeux Windows (.exe) exécutés via Proton ou Wine. Chaque jeu possède son propre préfixe isolé sous le dossier de données du lanceur. Il scanne les bibliothèques Steam, Heroic et Faugus, télécharge les trainers FLiNG, installe WeMod et synchronise les sauvegardes avec le préfixe Steam du jeu. Le dossier de données (games.json, prefixes/, trainers/, wemod/) peut être choisi et déplacé à un autre emplacement (par défaut ~/.copy_launcher).</p>
+    <p>Copy Launcher is a modern GTK4 graphical launcher for Windows games (.exe) running through Proton, UMU-Launcher, or Wine. Each game gets its own isolated prefix under the configurable data folder (~/.copy_launcher by default). It features 2:3 cover art Grid and compact List views, automatic scanning of Steam, Heroic, Lutris, Bottles, and Faugus libraries, French metadata and box art from Steam/GOG (with instant offline Steam librarycache seeding), per-game MangoHud/GameMode/UMU toggles, FLiNG trainer integration, WeMod/Wand support, conflict-aware Steam save synchronisation, and SHA-256 verified updates.</p>
+    <p xml:lang="fr">Copy Launcher est un lanceur graphique GTK4 moderne pour jeux Windows (.exe) exécutés via Proton, UMU-Launcher ou Wine. Chaque jeu possède son propre préfixe isolé sous le dossier de données configurable (~/.copy_launcher par défaut). Il propose une galerie de jaquettes 2:3 et une vue Liste compacte, le scan automatique des bibliothèques Steam, Heroic, Lutris, Bottles et Faugus, la récupération des métadonnées et jaquettes en français via Steam/GOG (avec pré-chargement hors-ligne instantané depuis le cache Steam local), l'activation par jeu de MangoHud/GameMode/UMU, le téléchargement sécurisé des trainers FLiNG, l'installation de WeMod/Wand, la synchronisation protégée des sauvegardes avec Steam et un auto-updater vérifié par SHA-256.</p>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Galerie de jaquettes 2:3 avec métadonnées françaises et trainers intégrés</caption>
+      <caption xml:lang="en">2:3 box art grid view with metadata, playtime tracking, and trainer integration</caption>
+      <image>https://raw.githubusercontent.com/papycopy/copy_launcher/main/Capture.png</image>
+    </screenshot>
+  </screenshots>
   <categories>
     <category>Game</category>
     <category>Utility</category>
@@ -24,11 +33,13 @@
     <keyword>game</keyword>
     <keyword>launcher</keyword>
     <keyword>proton</keyword>
+    <keyword>umu</keyword>
     <keyword>wine</keyword>
     <keyword>trainer</keyword>
     <keyword>wemod</keyword>
   </keywords>
   <releases>
+    <release version="1.2.0" date="2026-12-28"/>
     <release version="1.1.16" date="2026-12-27"/>
     <release version="1.1.15" date="2026-12-27"/>
     <release version="1.1.14" date="2026-12-27"/>

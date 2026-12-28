@@ -1,0 +1,231 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag Git à publier (ex: v1.2.0 — laisser vide pour utiliser v<version Cargo.toml>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build Packages & Publish GitHub Release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout target tag on manual dispatch (if tag exists)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/${INPUT_TAG}" >/dev/null; then
+            echo "Checkout du tag existant ${INPUT_TAG}"
+            git checkout "refs/tags/${INPUT_TAG}"
+          else
+            echo "Le tag ${INPUT_TAG} n'existe pas encore sur le dépôt ; création à partir de ${GITHUB_SHA}."
+          fi
+
+      - name: Verify version consistency between Git tag and Cargo.toml
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          CARGO_VER="$(python3 -c '
+          import re
+          with open("Cargo.toml", encoding="utf-8") as f:
+              m = re.search(r"^version\s*=\s*\"([^\"]+)\"", f.read(), re.M)
+          assert m, "Version introuvable dans Cargo.toml"
+          print(m.group(1))
+          ')"
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${CARGO_VER}"
+          fi
+
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Format de tag invalide : '${TAG}' (attendu : vX.Y.Z)"
+            exit 1
+          fi
+
+          TAG_VER="${TAG#v}"
+          if [ "${TAG_VER}" != "${CARGO_VER}" ]; then
+            echo "::error::Incohérence de version : tag Git '${TAG}' (${TAG_VER}) != Cargo.toml (${CARGO_VER})"
+            exit 1
+          fi
+
+          if [[ "${CARGO_VER}" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${CARGO_VER}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Release validée : Copy Launcher ${CARGO_VER} (tag ${TAG}, prerelease=${PRERELEASE})"
+
+      - name: Install system dependencies (GTK4 & package validators)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            file \
+            libgtk-4-dev \
+            pkg-config \
+            rpm \
+            unzip \
+            xz-utils
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run static analysis & unit tests
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Build all release packages & portable distribution
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          python3 build_pkg.py
+
+          # 1. Binaire brut autonome (format officiel : copy_launcher-<version>-x86_64)
+          install -m 0755 target/release/copy_launcher "dist/copy_launcher-${VERSION}-x86_64"
+
+          # 2. Archive de distribution portable (format officiel : copy_launcher-<version>-dist.tar.gz -> cl_dist_<version>/)
+          STAGE_DIR="$(mktemp -d)"
+          PORTABLE_DIR="${STAGE_DIR}/cl_dist_${VERSION}"
+          mkdir -p "${PORTABLE_DIR}/bin" \
+                   "${PORTABLE_DIR}/prefixes" \
+                   "${PORTABLE_DIR}/trainers" \
+                   "${PORTABLE_DIR}/wemod" \
+                   "${PORTABLE_DIR}/metadata"
+          install -m 0755 target/release/copy_launcher "${PORTABLE_DIR}/bin/copy_launcher"
+          printf '{"games": []}\n' > "${PORTABLE_DIR}/games.json"
+          cat > "${PORTABLE_DIR}/LISEZMO.txt" <<EOF
+          === Copy Launcher ${VERSION} — distribution portable ===
+
+          Contient :
+            bin/copy_launcher      binaire unique (GTK4 compilé, x86_64)
+            games.json             liste persistée des jeux ajoutés
+            prefixes/              un préfixe Proton/Wine indépendant par jeu
+            trainers/              trainers FLiNG téléchargés automatiquement
+            metadata/              jaquettes 2:3, bannières et fiches françaises en cache
+            wemod/                 installation de WeMod/Wand à la demande
+            logs/                  un journal de lancement par jeu
+
+          Utilisation :
+            ./bin/copy_launcher                       ouvre l'interface GTK4
+            ./bin/copy_launcher <jeu.exe>             lance un jeu avec son préfixe dédié
+            ./bin/copy_launcher --check-deps          vérifie les dépendances système
+            ./bin/copy_launcher --install-deps        installe les dépendances runtime manquantes
+            ./bin/copy_launcher --scan                liste les jeux Steam/Heroic/Lutris/Bottles/Faugus
+            ./bin/copy_launcher --data-root           affiche le dossier de données courant
+            ./bin/copy_launcher --move-data-root <d>  déplace les données vers un autre dossier
+            ./bin/copy_launcher --check-update        vérifie s'il existe une nouvelle version
+          EOF
+          python3 -c '
+          import pathlib
+          p = pathlib.Path("'"${PORTABLE_DIR}"'/LISEZMO.txt")
+          lines = [l[10:] if l.startswith("          ") else l for l in p.read_text(encoding="utf-8").splitlines()]
+          p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          '
+          tar -C "${STAGE_DIR}" -czf "dist/copy_launcher-${VERSION}-dist.tar.gz" "cl_dist_${VERSION}"
+          rm -rf "${STAGE_DIR}"
+
+          # 3. Validation d'intégrité de tous les formats générés
+          dpkg-deb --info "dist/copy_launcher_${VERSION}-1_amd64.deb"
+          unzip -t "dist/copy_launcher-${VERSION}-1-1-x86_64.eopkg"
+          rpm -qip "dist/copy_launcher-${VERSION}-1.x86_64.rpm"
+          tar -tJf "dist/copy_launcher-${VERSION}-1-x86_64.pkg.tar.xz" > /tmp/arch_pkg_files.txt
+          grep -q "^usr/bin/copy_launcher$" /tmp/arch_pkg_files.txt
+          tar -tzf "dist/copy_launcher-${VERSION}-dist.tar.gz" > /tmp/portable_files.txt
+          grep -q "^cl_dist_${VERSION}/bin/copy_launcher$" /tmp/portable_files.txt
+          test -x "dist/copy_launcher-${VERSION}-x86_64"
+
+          # 4. Empreintes SHA-256 obligatoires vérifiées par l'auto-updater
+          (
+            cd dist
+            sha256sum \
+              "copy_launcher-${VERSION}-1-x86_64.pkg.tar.xz" \
+              "copy_launcher_${VERSION}-1_amd64.deb" \
+              "copy_launcher-${VERSION}-1.x86_64.rpm" \
+              "copy_launcher-${VERSION}-1-1-x86_64.eopkg" \
+              "copy_launcher-${VERSION}-dist.tar.gz" \
+              "copy_launcher-${VERSION}-x86_64" \
+              > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+          # 5. Notes de release automatiques
+          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)"
+          {
+            echo "## Mises à jour (${VERSION})"
+            echo ""
+            if [ -n "${PREV_TAG}" ]; then
+              git log "${PREV_TAG}..${GITHUB_SHA}" --no-merges --pretty=format:"- %s (\`%h\`)"
+            else
+              git log -n 15 --no-merges --pretty=format:"- %s (\`%h\`)"
+            fi
+            echo ""
+            echo ""
+            echo "## Paquets officiels (${VERSION})"
+            echo ""
+            echo "- \`copy_launcher-${VERSION}-1-x86_64.pkg.tar.xz\` (Arch Linux / CachyOS / Manjaro / EndeavourOS)"
+            echo "- \`copy_launcher_${VERSION}-1_amd64.deb\` (Debian / Ubuntu / Mint / Zorin)"
+            echo "- \`copy_launcher-${VERSION}-1.x86_64.rpm\` (Fedora / RHEL / openSUSE / Bazzite)"
+            echo "- \`copy_launcher-${VERSION}-1-1-x86_64.eopkg\` (Solus)"
+            echo "- \`copy_launcher-${VERSION}-dist.tar.gz\` (distribution portable)"
+            echo "- \`copy_launcher-${VERSION}-x86_64\` (binaire autonome x86_64)"
+            echo "- \`SHA256SUMS\` (empreintes SHA-256 vérifiées par l'auto-updater)"
+          } > dist/RELEASE_NOTES.md
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Copy Launcher ${{ steps.meta.outputs.version }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: false
+          body_path: dist/RELEASE_NOTES.md
+          fail_on_unmatched_files: true
+          files: |
+            dist/copy_launcher-${{ steps.meta.outputs.version }}-1-x86_64.pkg.tar.xz
+            dist/copy_launcher_${{ steps.meta.outputs.version }}-1_amd64.deb
+            dist/copy_launcher-${{ steps.meta.outputs.version }}-1.x86_64.rpm
+            dist/copy_launcher-${{ steps.meta.outputs.version }}-1-1-x86_64.eopkg
+            dist/copy_launcher-${{ steps.meta.outputs.version }}-dist.tar.gz
+            dist/copy_launcher-${{ steps.meta.outputs.version }}-x86_64
+            dist/SHA256SUMS

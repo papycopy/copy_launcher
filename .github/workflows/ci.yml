@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    name: Format, Clippy, Test, Build & Validate Packages
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (GTK4 & package validators)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            file \
+            libgtk-4-dev \
+            pkg-config \
+            rpm \
+            unzip \
+            xz-utils
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting (rustfmt)
+        run: cargo fmt --all -- --check
+
+      - name: Run strict static analysis (Clippy -D warnings)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Verify zero lint suppressions (#[allow] / #[expect]) in src/
+        run: |
+          if grep -rnE "#\[(allow|expect)\(" src/; then
+            echo "::error::Aucun #[allow(...)] ou #[expect(...)] n'est autorisé dans src/ : appliquer un vrai correctif structurel."
+            exit 1
+          fi
+
+      - name: Run unit & integration tests (standard + restricted sandbox env)
+        run: |
+          cargo test --locked
+          CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+          RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+          XDG_CONFIG_HOME=/nonexistent/.config \
+          HOME=/nonexistent \
+          env -u XDG_RUNTIME_DIR cargo test --locked
+
+      - name: Build release binary & run CLI smoke tests
+        run: |
+          cargo build --release --locked
+          RO_ROOT="$(mktemp -u /tmp/cl_ci_ro_XXXXXX)"
+          COPY_LAUNCHER_HOME="${RO_ROOT}" ./target/release/copy_launcher --version
+          COPY_LAUNCHER_HOME="${RO_ROOT}" ./target/release/copy_launcher --help >/dev/null
+          COPY_LAUNCHER_HOME="${RO_ROOT}" ./target/release/copy_launcher --check-deps
+          test ! -e "${RO_ROOT}"
+
+      - name: Build distribution packages (.deb, .eopkg, .rpm, .pkg.tar.xz)
+        run: python3 build_pkg.py
+
+      - name: Validate generated packages integrity
+        run: |
+          set -euo pipefail
+          ls -lh dist/
+
+          echo "=== Validation .deb ==="
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb | tee /tmp/deb_contents.txt
+          grep -q "./usr/bin/copy_launcher" /tmp/deb_contents.txt
+          grep -q "./usr/share/applications/copy_launcher.desktop" /tmp/deb_contents.txt
+          grep -q "./usr/share/metainfo/fr.julien68.CopyLauncher.metainfo.xml" /tmp/deb_contents.txt
+
+          echo "=== Validation .eopkg ==="
+          unzip -t dist/*.eopkg
+          python3 - <<'PY'
+          import glob, io, tarfile, xml.etree.ElementTree as ET, zipfile
+          eopkg = glob.glob("dist/*.eopkg")[0]
+          with zipfile.ZipFile(eopkg) as z:
+              names = set(z.namelist())
+              assert {"metadata.xml", "files.xml", "install.tar.xz"}.issubset(names), names
+              ET.fromstring(z.read("metadata.xml"))
+              files_xml = ET.fromstring(z.read("files.xml"))
+              assert len(files_xml.findall("File")) >= 12
+              with tarfile.open(fileobj=io.BytesIO(z.read("install.tar.xz")), mode="r:xz") as t:
+                  members = {m.name for m in t.getmembers()}
+                  assert "usr/bin/copy_launcher" in members, members
+          print("EOPKG OK :", eopkg)
+          PY
+
+          echo "=== Validation .rpm ==="
+          file dist/*.rpm | tee /tmp/rpm_file.txt
+          grep -q "RPM" /tmp/rpm_file.txt
+          rpm -qip dist/*.rpm
+          rpm -qlp dist/*.rpm | tee /tmp/rpm_contents.txt
+          grep -q "^/usr/bin/copy_launcher$" /tmp/rpm_contents.txt
+
+          echo "=== Validation Arch / CachyOS (.pkg.tar.xz) ==="
+          python3 - <<'PY'
+          import glob, tarfile
+          pkg = glob.glob("dist/*.pkg.tar.xz")[0]
+          with tarfile.open(pkg, mode="r:xz") as t:
+              names = [m.name for m in t.getmembers()]
+              assert names[0] == ".PKGINFO", f".PKGINFO doit être en tête : {names[:3]}"
+              assert "usr/bin/copy_launcher" in names, names
+              pkginfo = t.extractfile(".PKGINFO").read().decode("utf-8")
+              assert "pkgname = copy_launcher" in pkginfo
+              assert "depend = gtk4" in pkginfo
+          print("ARCH PKG OK :", pkg)
+          PY

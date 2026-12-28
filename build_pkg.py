@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Build the .deb, .eopkg and .rpm packages for copy_launcher.
+"""Build the .deb, .eopkg, .rpm and .pkg.tar.xz (Arch/CachyOS) packages for copy_launcher.
 
-No external tooling at all: the .deb is a pure-Python ar archive (like the
-.eopkg is a hand-written ZIP and the .rpm a hand-written lead+header+cpio.gz),
-so building needs neither dpkg-deb nor rpmbuild.
+Zero external tooling required:
+- .deb        : pure-Python ar archive (debian-binary + control.tar.xz + data.tar.xz)
+- .eopkg      : pure-Python ZIP (metadata.xml + files.xml + install.tar.xz)
+- .rpm        : pure-Python binary RPM v3/v4 (lead + signature + immutable header + cpio.gz)
+- .pkg.tar.xz : pure-Python Arch Linux / CachyOS alpm package (.PKGINFO + tar.xz payload)
 
 Run AFTER `cargo build --release`. Outputs into dist/.
 """
@@ -24,25 +26,35 @@ APPID = "fr.julien68.CopyLauncher"
 DEB_REV = "1"
 EOPKG_RELEASE = 1
 RPM_RELEASE = "1"
+ARCH_PKG_REL = "1"
 ARCH_DEB = "amd64"
 ARCH_EOPKG = "x86_64"
 ARCH_RPM = "x86_64"
+ARCH_ALPM = "x86_64"
 MAINTAINER = "Julien <julien@depoa.julien68.fr>"
-HOMEPAGE = "https://depoa.julien68.fr/Linuxon/copy_launcher"
+HOMEPAGE = "https://github.com/papycopy/copy_launcher"
 SUMMARY_EN = "GTK4 launcher for Windows games (Proton/Wine) with per-game independent prefixes"
-SUMMARY_FR = "Lanceur de jeux Windows (Proton/Wine) avec préfixes indépendants par jeu"
+SUMMARY_FR = "Lanceur GTK4 de jeux Windows (Proton/Wine) avec préfixes indépendants par jeu"
 DESCRIPTION = (
-    "Copy Launcher is a GTK4 graphical launcher for Windows games (.exe) "
-    "running through Proton or Wine. Each game gets its own isolated prefix "
-    "under the launcher's data folder (~/.copy_launcher by default, movable). "
-    "It scans Steam, Heroic and Faugus libraries, downloads FLiNG trainers, "
-    "installs WeMod, and synchronises save files with the game's Steam prefix."
+    "Copy Launcher is a modern GTK4 graphical launcher for Windows games (.exe) "
+    "running through Proton, UMU-Launcher, or Wine. Each game gets its own isolated "
+    "prefix under the configurable data folder (~/.copy_launcher by default). "
+    "It scans Steam, Heroic, Lutris, Bottles, and Faugus libraries, fetches French "
+    "metadata and 2:3 box art covers (Steam/GOG + offline Steam cache), downloads "
+    "FLiNG trainers, installs WeMod/Wand, and safely syncs save files with Steam."
 )
-DEPENDS_DEB = "libc6, libgcc-s1, libgtk-4-1"
-# Rich dependency covering Fedora/RHEL (gtk4), Debian/Ubuntu (libgtk-4-1) and
-# Solus-style naming (gtk+4.0) for the .rpm metadata.
+DESCRIPTION_FR = (
+    "Copy Launcher est un lanceur graphique GTK4 moderne pour jeux Windows (.exe) "
+    "exécutés via Proton, UMU-Launcher ou Wine. Chaque jeu dispose d'un préfixe isolé "
+    "sous le dossier de données configurable (~/.copy_launcher par défaut). Il détecte "
+    "les bibliothèques Steam, Heroic, Lutris, Bottles et Faugus, récupère les jaquettes "
+    "2:3 et métadonnées en français (Steam/GOG + cache local hors-ligne), télécharge les "
+    "trainers FLiNG, installe WeMod/Wand et synchronise les sauvegardes avec Steam."
+)
+DEPENDS_DEB = "libc6, libgcc-s1, libgtk-4-1, curl, ca-certificates, unzip"
 RPM_GTK_REQUIRE = "(gtk4 or libgtk-4-1 or gtk+4.0)"
-EOPKG_RUNTIME_DEPS = ["libgtk-4"]
+EOPKG_RUNTIME_DEPS = ["libgtk-4", "curl", "unzip"]
+ARCH_RUNTIME_DEPS = ["gtk4", "curl", "unzip"]
 
 
 def read_version():
@@ -57,10 +69,9 @@ VERSION = read_version()
 BIN = os.path.join(ROOT, "target", "release", NAME)
 DIST = os.path.join(ROOT, "dist")
 
-FIXED_MTIME = 1798329600  # 2026-12-26, fixed timestamp for reproducibility
+FIXED_MTIME = 1798329600  # Fixed timestamp for deterministic builds
 
 
-# Payload: destination path inside the package -> (source path, mode, pisi type)
 def payload():
     files = {
         f"usr/bin/{NAME}": (BIN, 0o755, "executable"),
@@ -132,7 +143,8 @@ def build_deb(files):
     data_entries = []
     md5sums = []
     for dest, (src, mode, _t) in sorted(files.items()):
-        data = open(src, "rb").read()
+        with open(src, "rb") as fp:
+            data = fp.read()
         data_entries.append(("./" + dest, mode, data))
         md5sums.append(f"{hashlib.md5(data).hexdigest()}  {dest}")
     data_tar = _tar_xz(data_entries)
@@ -166,19 +178,17 @@ def build_deb(files):
 
 
 # --------------------------------------------------------------------------- #
-# EOPKG (ZIP: metadata.xml + files.xml + install.tar.xz)                       #
+# EOPKG (ZIP: metadata.xml + files.xml + install.tar.xz)                      #
 # --------------------------------------------------------------------------- #
 def build_eopkg(files):
     installed_size = sum(os.path.getsize(src) for src, _m, _t in files.values())
 
     tar_entries = []
-    for dest, (src, mode, _t) in sorted(files.items()):
-        tar_entries.append((dest, mode, open(src, "rb").read()))
-    tar_bytes = _tar_xz(tar_entries)
-
     parts = ["<Files>"]
     for dest, (src, mode, ftype) in sorted(files.items()):
-        data = open(src, "rb").read()
+        with open(src, "rb") as fp:
+            data = fp.read()
+        tar_entries.append((dest, mode, data))
         parts.append(
             "  <File>\n"
             f"    <Path>{dest}</Path>\n"
@@ -192,6 +202,7 @@ def build_eopkg(files):
         )
     parts.append("</Files>")
     files_xml = "\n".join(parts) + "\n"
+    tar_bytes = _tar_xz(tar_entries)
 
     deps_xml = ""
     if EOPKG_RUNTIME_DEPS:
@@ -213,14 +224,14 @@ def build_eopkg(files):
         <Summary xml:lang="en">{SUMMARY_EN}</Summary>
         <Description xml:lang="en">{DESCRIPTION}</Description>
         <Summary xml:lang="fr">{SUMMARY_FR}</Summary>
-        <Description xml:lang="fr">Copy Launcher est un lanceur graphique GTK4 pour jeux Windows (.exe) exécutés via Proton ou Wine. Chaque jeu possède son propre préfixe isolé sous le dossier de données du lanceur (~/.copy_launcher par défaut, déplaçable). Il scanne les bibliothèques Steam, Heroic et Faugus, télécharge les trainers FLiNG, installe WeMod et synchronise les sauvegardes avec le préfixe Steam du jeu.</Description>
+        <Description xml:lang="fr">{DESCRIPTION_FR}</Description>
         <PartOf>games</PartOf>
         <License>GPL-3.0-or-later</License>
 {deps_xml}        <History>
             <Update release="{EOPKG_RELEASE}">
-                <Date>2026-12-26</Date>
+                <Date>2026-12-28</Date>
                 <Version>{VERSION}</Version>
-                <Comment>Dossier de données configurable : bouton « Données » dans l'interface et --move-data-root ; dossier par défaut ~/.copy_launcher. Premiers paquets .eopkg/.deb/.rpm.</Comment>
+                <Comment>Copy Launcher {VERSION} : galerie 2:3, métadonnées FR Steam/GOG, UMU/MangoHud, synchro protégée et auto-updater SHA-256.</Comment>
                 <Name>Julien</Name>
                 <Email>julien@depoa.julien68.fr</Email>
             </Update>
@@ -252,18 +263,53 @@ def build_eopkg(files):
 
 
 # --------------------------------------------------------------------------- #
-# RPM (.rpm is a binary format: lead + signature header + header + cpio.gz)    #
+# ARCH / CACHYOS (.pkg.tar.xz: .PKGINFO + POSIX tar.xz payload)               #
 # --------------------------------------------------------------------------- #
-# RPM header value types (rpm's rpmtag.h).
+def build_arch_pkg(files):
+    installed_size = sum(os.path.getsize(src) for src, _m, _t in files.values())
+    pkginfo_lines = [
+        "# Generated by Copy Launcher build_pkg.py",
+        f"pkgname = {NAME}",
+        f"pkgbase = {NAME}",
+        f"pkgver = {VERSION}-{ARCH_PKG_REL}",
+        f"pkgdesc = {SUMMARY_EN}",
+        f"url = {HOMEPAGE}",
+        f"builddate = {FIXED_MTIME}",
+        f"packager = {MAINTAINER}",
+        f"size = {installed_size}",
+        f"arch = {ARCH_ALPM}",
+        "license = GPL-3.0-or-later",
+    ]
+    for dep in ARCH_RUNTIME_DEPS:
+        pkginfo_lines.append(f"depend = {dep}")
+    pkginfo_lines.extend([
+        "optdepend = wine: fallback Windows runtime when Proton is not installed",
+        "optdepend = umu-launcher: run Proton inside the unified Steam Linux Runtime",
+        "optdepend = mangohud: in-game FPS and frametime overlay",
+        "optdepend = gamemode: Feral GameMode CPU governor integration",
+    ])
+    pkginfo_bytes = ("\n".join(pkginfo_lines) + "\n").encode("utf-8")
+
+    entries = [(".PKGINFO", 0o644, pkginfo_bytes)]
+    for dest, (src, mode, _t) in sorted(files.items()):
+        with open(src, "rb") as fp:
+            entries.append((dest, mode, fp.read()))
+
+    out_arch = os.path.join(
+        DIST, f"{NAME}-{VERSION}-{ARCH_PKG_REL}-{ARCH_ALPM}.pkg.tar.xz")
+    with open(out_arch, "wb") as f:
+        f.write(_tar_xz(entries))
+    return out_arch, installed_size
+
+
+# --------------------------------------------------------------------------- #
+# RPM (.rpm binary format: lead + signature header + header + cpio.gz)        #
+# --------------------------------------------------------------------------- #
 _RPM_INT16, _RPM_INT32 = 3, 4
 _RPM_STRING, _RPM_BIN, _RPM_STRING_ARRAY, _RPM_I18NSTRING = 6, 7, 8, 9
-
-# Dependency sense flags.
 _RPM_SENSE_GREATER, _RPM_SENSE_EQUAL = 0x04, 0x08
-_RPM_SENSE_GE = _RPM_SENSE_GREATER | _RPM_SENSE_EQUAL
-
 RPM_MTIME = FIXED_MTIME
-RPM_FILEDIGEST_ALGO = 8             # SHA256 (PGPHASHALGO_SHA256)
+RPM_FILEDIGEST_ALGO = 8  # SHA256
 
 
 def _pad(n, align):
@@ -271,14 +317,6 @@ def _pad(n, align):
 
 
 def _rpm_header(entries, region_tag):
-    """Serialise one RPM header (magic + index + data store).
-
-    rpm wraps every header in an "immutable region": the first index entry is
-    `region_tag` (63 for the main header, 62 for the signature header),
-    pointing at a 16-byte trailer that ends the store and encodes the region
-    size in entries. rpm rejects a package whose header lacks it
-    (hdrblobVerifyRegion in lib/header.c).
-    """
     store = bytearray()
     index = []
     for tag, typ, value in sorted(entries, key=lambda e: e[0]):
@@ -312,7 +350,7 @@ def _rpm_header(entries, region_tag):
         else:
             raise ValueError(f"unsupported rpm header type {typ}")
 
-    nindex = len(index) + 1                       # + the region entry itself
+    nindex = len(index) + 1
     trailer_off = len(store)
     store += struct.pack(">IIiI", region_tag, _RPM_BIN, -nindex * 16, 16)
     index.insert(0, (region_tag, _RPM_BIN, trailer_off, 16))
@@ -324,7 +362,6 @@ def _rpm_header(entries, region_tag):
 
 
 def _cpio_newc(entries):
-    """Build a `newc` cpio archive; entries: [(path, mode, data)]."""
     out = bytearray()
     for ino, (path, mode, data) in enumerate(entries, start=1):
         name = path.encode() + b"\0"
@@ -343,18 +380,10 @@ def _cpio_newc(entries):
 
 
 def _rpm_entries(files):
-    """File list as (dirname, basename, mode, data) — regular files only.
-
-    Paths are absolute: rpm stores each file as a basename plus an index into
-    DIRNAMES, and DIRNAMES entries must be absolute and end with '/'.
-
-    Directories are deliberately NOT listed: rpm creates missing parent
-    directories itself, and a package that claims to own e.g. /usr/bin
-    conflicts with the `filesystem` package that already owns it.
-    """
     out = []
     for dest, (src, mode, _t) in sorted(files.items()):
-        data = open(src, "rb").read()
+        with open(src, "rb") as fp:
+            data = fp.read()
         dirname, base = ("/" + dest).rsplit("/", 1)
         out.append((dirname + "/", base, 0o100000 | mode, data))
     return out
@@ -368,14 +397,14 @@ def build_rpm(files):
         for dirname, base, mode, data in entries
     ]
     cpio = _cpio_newc(payload_files)
-    payload = gzip.compress(cpio, 9)
+    payload_gz = gzip.compress(cpio, 9)
     installed_size = sum(len(data) for _d, _b, _m, data in entries)
 
     dirnames = sorted({dirname for dirname, _b, _m, _d in entries})
     dirindex = {d: i for i, d in enumerate(dirnames)}
 
     header = [
-        (100, _RPM_STRING_ARRAY, ["C"]),          # HEADER_I18NTABLE
+        (100, _RPM_STRING_ARRAY, ["C"]),
         (1000, _RPM_STRING, NAME),
         (1001, _RPM_STRING, VERSION),
         (1002, _RPM_STRING, RPM_RELEASE),
@@ -392,26 +421,29 @@ def build_rpm(files):
         (1022, _RPM_STRING, ARCH_RPM),
         (1044, _RPM_STRING, f"{NAME}-{VERSION}-{RPM_RELEASE}.src.rpm"),
         (1064, _RPM_STRING, "4.20.1"),
-        (1122, _RPM_STRING, ""),                  # OPTFLAGS
-        (5062, _RPM_STRING, "utf-8"),             # ENCODING
-        # ---- self-provides (rpm would derive them, be explicit) -------------
+        (1122, _RPM_STRING, ""),
+        (5062, _RPM_STRING, "utf-8"),
         (1047, _RPM_STRING_ARRAY, [NAME, f"{NAME}({ARCH_RPM})"]),
         (1112, _RPM_INT32, [_RPM_SENSE_EQUAL, _RPM_SENSE_EQUAL]),
         (1113, _RPM_STRING_ARRAY, [f"{VERSION}-{RPM_RELEASE}"] * 2),
-        # ---- dependencies (rich dep: no version, no sense flags) -------------
-        (1048, _RPM_INT32, [0, 0x02 | _RPM_SENSE_EQUAL,
-                            0x02 | _RPM_SENSE_EQUAL]),
+        (1048, _RPM_INT32, [
+            0, 0, 0,
+            0x02 | _RPM_SENSE_EQUAL,
+            0x02 | _RPM_SENSE_EQUAL,
+        ]),
         (1049, _RPM_STRING_ARRAY, [
             RPM_GTK_REQUIRE,
-            "rpmlib(CompressedFileNames)", "rpmlib(FileDigests)",
+            "curl",
+            "unzip",
+            "rpmlib(CompressedFileNames)",
+            "rpmlib(FileDigests)",
         ]),
-        (1050, _RPM_STRING_ARRAY, ["", "3.0.4-1", "4.6.0-1"]),
-        # ---- payload / files ------------------------------------------------
+        (1050, _RPM_STRING_ARRAY, ["", "", "", "3.0.4-1", "4.6.0-1"]),
         (5011, _RPM_INT32, RPM_FILEDIGEST_ALGO),
-        (5092, _RPM_STRING_ARRAY, [hashlib.sha256(payload).hexdigest()]),
+        (5092, _RPM_STRING_ARRAY, [hashlib.sha256(payload_gz).hexdigest()]),
         (5093, _RPM_INT32, RPM_FILEDIGEST_ALGO),
         (5097, _RPM_STRING_ARRAY, [hashlib.sha256(cpio).hexdigest()]),
-        (1028, _RPM_INT32, [len(e[3]) for e in entries]),        # FILESIZES
+        (1028, _RPM_INT32, [len(e[3]) for e in entries]),
         (1030, _RPM_INT16, [e[2] for e in entries]),
         (1031, _RPM_INT32, [0] * len(entries)),
         (1032, _RPM_INT32, [0] * len(entries)),
@@ -425,8 +457,8 @@ def build_rpm(files):
         (1039, _RPM_STRING_ARRAY, ["root"] * len(entries)),
         (1040, _RPM_STRING_ARRAY, ["root"] * len(entries)),
         (1045, _RPM_INT32, [0xFFFFFFFF] * len(entries)),
-        (1095, _RPM_INT32, [0] * len(entries)),                  # FILEDEVICES
-        (1096, _RPM_INT32, list(range(1, len(entries) + 1))),    # FILEINODES
+        (1095, _RPM_INT32, [0] * len(entries)),
+        (1096, _RPM_INT32, list(range(1, len(entries) + 1))),
         (1116, _RPM_INT32, [dirindex[e[0]] for e in entries]),
         (1117, _RPM_STRING_ARRAY, [e[1] for e in entries]),
         (1118, _RPM_STRING_ARRAY, dirnames),
@@ -435,29 +467,28 @@ def build_rpm(files):
         (1126, _RPM_STRING, "9"),
         (1132, _RPM_STRING, f"{ARCH_RPM}-linux"),
     ]
-    main_header = _rpm_header(header, 63)          # HEADER_IMMUTABLE
+    main_header = _rpm_header(header, 63)
 
-    # ---- signature header ---------------------------------------------------
-    signed = main_header + payload
+    signed = main_header + payload_gz
     signature = _rpm_header([
         (269, _RPM_STRING, hashlib.sha1(main_header).hexdigest()),
         (273, _RPM_STRING, hashlib.sha256(main_header).hexdigest()),
-        (1000, _RPM_INT32, len(signed)),                       # size
-        (1004, _RPM_BIN, hashlib.md5(signed).digest()),         # md5
-        (1007, _RPM_INT32, len(cpio)),                          # payload size
-        (1008, _RPM_BIN, b"\0" * 4128),        # space reserved for a signature
-    ], 62)                                          # HEADER_SIGNATURES
+        (1000, _RPM_INT32, len(signed)),
+        (1004, _RPM_BIN, hashlib.md5(signed).digest()),
+        (1007, _RPM_INT32, len(cpio)),
+        (1008, _RPM_BIN, b"\0" * 4128),
+    ], 62)
     signature += b"\0" * _pad(len(signature), 8)
 
     lead = (
-        b"\xed\xab\xee\xdb"          # magic
-        + b"\x03\x00"                # major, minor
-        + struct.pack(">H", 0)       # type: binary
-        + struct.pack(">H", 1)       # archnum (x86_64)
+        b"\xed\xab\xee\xdb"
+        + b"\x03\x00"
+        + struct.pack(">H", 0)
+        + struct.pack(">H", 1)
         + f"{NAME}-{VERSION}-{RPM_RELEASE}".encode()[:65].ljust(66, b"\0")
-        + struct.pack(">H", 1)       # osnum: linux
-        + struct.pack(">H", 5)       # signature type: header-style
-        + b"\0" * 16                 # reserved
+        + struct.pack(">H", 1)
+        + struct.pack(">H", 5)
+        + b"\0" * 16
     )
     out_rpm = os.path.join(DIST, f"{NAME}-{VERSION}-{RPM_RELEASE}.{ARCH_RPM}.rpm")
     with open(out_rpm, "wb") as f:
@@ -477,10 +508,12 @@ def main():
     deb = build_deb(files)
     eopkg, inst = build_eopkg(files)
     rpm, rpm_inst = build_rpm(files)
+    arch_pkg, arch_inst = build_arch_pkg(files)
     print(f"binary : {BIN} ({os.path.getsize(BIN)} B)")
     print(f"deb    : {deb} ({os.path.getsize(deb)} B)")
     print(f"eopkg  : {eopkg} ({os.path.getsize(eopkg)} B, installed {inst} B)")
     print(f"rpm    : {rpm} ({os.path.getsize(rpm)} B, installed {rpm_inst} B)")
+    print(f"arch   : {arch_pkg} ({os.path.getsize(arch_pkg)} B, installed {arch_inst} B)")
 
 
 if __name__ == "__main__":

@@ -7,3 +7,4 @@ Icon=copy_launcher
 Terminal=false
 Categories=Game;Utility;
 StartupNotify=true
+StartupWMClass=fr.julien68.CopyLauncher

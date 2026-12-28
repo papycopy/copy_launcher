@@ -1,0 +1,44 @@
+# Maintainer: Julien <julien@depoa.julien68.fr>
+pkgname=copy_launcher
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et trainers FLiNG/WeMod"
+arch=('x86_64')
+url="https://github.com/papycopy/copy_launcher"
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'curl' 'unzip')
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+  'wine: exécution Windows de secours lorsque Proton nest pas installé'
+  'umu-launcher: exécution Proton dans le Steam Linux Runtime unifié'
+  'mangohud: affichage FPS et frametime activable par jeu'
+  'gamemode: optimisation CPU Feral GameMode activable par jeu'
+  '7zip: extraction des archives trainers .7z et .rar'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked
+}
+
+check() {
+  cd "${pkgname}-${pkgver}"
+  cargo test --locked
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  install -Dm755 "target/release/copy_launcher" "${pkgdir}/usr/bin/copy_launcher"
+  install -Dm644 "copy_launcher.desktop" "${pkgdir}/usr/share/applications/copy_launcher.desktop"
+  install -Dm644 "fr.julien68.CopyLauncher.metainfo.xml" "${pkgdir}/usr/share/metainfo/fr.julien68.CopyLauncher.metainfo.xml"
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 "icons/copy_launcher-256.png" "${pkgdir}/usr/share/pixmaps/copy_launcher.png"
+  for px in 24 32 48 64 128 256; do
+    install -Dm644 "icons/copy_launcher-${px}.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${px}x${px}/apps/copy_launcher.png"
+  done
+}
