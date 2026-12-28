@@ -111,4 +111,4 @@ GPL-3.0-or-later (voir `LICENSE`).
 
 ## Remerciements
 
-Un grand merci à Linuxon (julien684) pour sa contribution et Qwen4 🤖
+Un grand merci aux contributeurs et Qwen4 🤖
