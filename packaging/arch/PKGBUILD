@@ -1,8 +1,9 @@
 # Maintainer: Julien <julien@depoa.julien68.fr>
 pkgname=copy_launcher
-pkgver=1.2.0
+pkgver=1.3.0_testing.1
+_tagver=1.3.0-testing.1
 pkgrel=1
-pkgdesc="Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et trainers FLiNG/WeMod"
+pkgdesc="Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et cheats open-source"
 arch=('x86_64')
 url="https://github.com/papycopy/copy_launcher"
 license=('GPL-3.0-or-later')
@@ -13,24 +14,23 @@ optdepends=(
   'umu-launcher: exécution Proton dans le Steam Linux Runtime unifié'
   'mangohud: affichage FPS et frametime activable par jeu'
   'gamemode: optimisation CPU Feral GameMode activable par jeu'
-  '7zip: extraction des archives trainers .7z et .rar'
 )
-source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+source=("${pkgname}-${_tagver}.tar.gz::${url}/archive/refs/tags/v${_tagver}.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "${pkgname}-${pkgver}"
+  cd "${pkgname}-${_tagver}"
   export CARGO_TARGET_DIR=target
   cargo build --release --locked
 }
 
 check() {
-  cd "${pkgname}-${pkgver}"
+  cd "${pkgname}-${_tagver}"
   cargo test --locked
 }
 
 package() {
-  cd "${pkgname}-${pkgver}"
+  cd "${pkgname}-${_tagver}"
   install -Dm755 "target/release/copy_launcher" "${pkgdir}/usr/bin/copy_launcher"
   install -Dm644 "copy_launcher.desktop" "${pkgdir}/usr/share/applications/copy_launcher.desktop"
   install -Dm644 "fr.julien68.CopyLauncher.metainfo.xml" "${pkgdir}/usr/share/metainfo/fr.julien68.CopyLauncher.metainfo.xml"

@@ -1,3 +1,4 @@
+mod cheats;
 mod config;
 mod crypto;
 mod deps;
@@ -5,10 +6,8 @@ mod library;
 mod metadata;
 mod prefix;
 mod sync;
-mod trainer;
 mod ui;
 mod update;
-mod wemod;
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -22,9 +21,8 @@ fn main() -> Result<()> {
         return handle_cli(&arg1, &root);
     }
 
-    // 2. Session graphique : préparation des dossiers + migration unique WeMod
+    // 2. Session graphique : préparation des dossiers
     root.ensure_dirs()?;
-    let _ = wemod::ensure_login_dir(&root);
 
     // 3. L'unicité d'instance et la remise au premier plan sont gérées nativement
     //    par `gtk4::Application` (`fr.julien68.CopyLauncher`) sur le bus D-Bus.
@@ -46,10 +44,10 @@ Usage:\n  \
   copy_launcher --install-deps       installe les dépendances runtime manquantes\n  \
   copy_launcher --scan               liste les jeux trouvés (Steam/Heroic/Lutris/Bottles/Faugus)\n  \
   copy_launcher --sync-check <exe>   diagnostic synchro sauvegardes Steam ↔ lanceur\n  \
-  copy_launcher --find-trainer <nom> liste les pages de trainers FLiNG d'un jeu\n  \
+  copy_launcher --cheats-check <exe> diagnostic compatibilité moteur & cheats open-source\n  \
   copy_launcher --data-root          affiche le dossier de données courant\n  \
   copy_launcher --move-data-root <d> déplace les données vers un autre dossier\n  \
-  copy_launcher --check-update       vérifie s'il existe une nouvelle version sur GitHub\n  \
+  copy_launcher --check-update       vérifie les versions Main et Testing sur GitHub\n  \
   copy_launcher <jeu.exe>            lance directement un jeu avec son préfixe dédié\n\n\
 Dossier de données par défaut : ~/.copy_launcher (modifiable via « 📁 Données » ou COPY_LAUNCHER_HOME).",
                 config::VERSION
@@ -71,6 +69,10 @@ Dossier de données par défaut : ~/.copy_launcher (modifiable via « 📁 Donn�
                     }
                 );
             }
+            println!(
+                "Canal actif        : {}",
+                config::load_update_channel().label()
+            );
             println!(
                 "COPY_LAUNCHER_HOME : {}",
                 std::env::var("COPY_LAUNCHER_HOME").unwrap_or_else(|_| "(non définie)".into())
@@ -94,20 +96,28 @@ Dossier de données par défaut : ~/.copy_launcher (modifiable via « 📁 Donn�
             }
             println!("Redémarre Copy Launcher pour utiliser le nouveau dossier.");
         }
-        "--check-update" => match update::check(config::VERSION) {
-            Ok(Some(u)) => {
-                println!(
-                    "Nouvelle version disponible : {} (actuelle : {})\n{}",
-                    u.latest, u.current, u.url
-                );
+        "--check-update" => {
+            let channel = config::load_update_channel();
+            let overview = update::fetch_channels_overview(config::VERSION)
+                .context("Vérification des versions GitHub impossible")?;
+            println!("Version installée  : {}", config::VERSION);
+            println!("Canal sélectionné  : {}", channel.label());
+            match &overview.main_latest {
+                Some(m) => println!("Dernière Main      : {} ({})", m.latest, m.url),
+                None => println!("Dernière Main      : (aucune release stable)"),
             }
-            Ok(None) => {
-                println!("Copy Launcher {} est à jour.", config::VERSION);
+            match &overview.testing_latest {
+                Some(t) => println!("Dernière Testing   : {} ({})", t.latest, t.url),
+                None => println!("Dernière Testing   : (aucune pré-version)"),
             }
-            Err(e) => {
-                anyhow::bail!("Vérification de version impossible : {e:#}");
+            match overview.candidate_for_channel(channel, false) {
+                Some(u) => println!(
+                    "Mise à jour dispo  : {} (actuelle : {})",
+                    u.latest, u.current
+                ),
+                None => println!("Copy Launcher {} est à jour sur ce canal.", config::VERSION),
             }
-        },
+        }
         "--check-deps" => {
             let report = deps::check_all();
             println!("{}", report.render());
@@ -149,19 +159,40 @@ Dossier de données par défaut : ~/.copy_launcher (modifiable via « 📁 Donn�
                 }
             }
         }
-        "--find-trainer" => {
-            let title = std::env::args().nth(2).unwrap_or_default();
-            if title.trim().is_empty() {
-                anyhow::bail!("Usage : copy_launcher --find-trainer <nom du jeu>");
+        "--cheats-check" => {
+            let exe = PathBuf::from(std::env::args().nth(2).unwrap_or_default());
+            if exe.as_os_str().is_empty() {
+                anyhow::bail!("Usage : copy_launcher --cheats-check <chemin/du/jeu.exe>");
             }
-            let pages = trainer::find_pages(title.trim());
-            if pages.is_empty() {
-                println!("Aucune page FLiNG trouvée.");
+            let game = config::Game::new(&exe);
+            let summary = cheats::summarize_game_cheats(root, &game);
+            println!("Exécutable     : {}", exe.display());
+            println!("Moteur détecté : {}", summary.engine.label());
+            if let Some(ac) = summary.anticheat {
+                println!("Anti-cheat     : {ac} (modificateurs mémoire désactivés par sécurité)");
+            } else {
+                println!(
+                    "Compatible     : {}",
+                    if summary.is_compatible() {
+                        "oui"
+                    } else {
+                        "scanner mémoire live uniquement"
+                    }
+                );
+                println!(
+                    "Unlocker actif : {}",
+                    if summary.unlocker_deployed {
+                        "oui"
+                    } else {
+                        "non"
+                    }
+                );
+                println!("Tables locales : {} entrée(s)", summary.local_entries_count);
+                println!(
+                    "Tables GitHub  : {} détectée(s) en cache",
+                    summary.remote_tables_cached
+                );
             }
-            for p in &pages {
-                println!("{}\n    {}", trainer::page_title(p), p);
-            }
-            println!("{} page(s) trouvée(s).", pages.len());
         }
         "--install-deps" => {
             let distro = deps::detect_distro()?;
@@ -177,17 +208,14 @@ Dossier de données par défaut : ~/.copy_launcher (modifiable via « 📁 Donn�
             );
         }
         "--watch-session" => {
-            // Sous-processus interne détaché garantissant l'enregistrement du temps de jeu,
-            // le sync_push vers Steam et la fermeture WeMod même si la fenêtre GTK est fermée.
             let exe = PathBuf::from(std::env::args().nth(2).unwrap_or_default());
             let wpid_wrap: u32 = std::env::args()
                 .nth(3)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
             let token = std::env::args().nth(4).unwrap_or_default();
-            let wemod_pid: Option<u32> = std::env::args().nth(5).and_then(|s| s.parse().ok());
             if !exe.as_os_str().is_empty() && !token.is_empty() {
-                prefix::run_session_watcher_blocking(root, &exe, wpid_wrap, &token, wemod_pid);
+                prefix::run_session_watcher_blocking(root, &exe, wpid_wrap, &token);
             }
         }
         other => {
@@ -213,9 +241,6 @@ le jeu peut se bloquer avant le menu principal.",
                 .unwrap_or_else(|| config::Game::new(exe));
             let pid = prefix::launch(root, &game).context("Lancement du jeu")?;
             println!("Jeu lancé (pid {pid})");
-            if let Some(tpid) = trainer::spawn_trainer(root, &game, None) {
-                println!("Trainer FLiNG lancé (pid {tpid})");
-            }
         }
     }
     Ok(())

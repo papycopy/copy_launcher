@@ -15,13 +15,13 @@
   <pkgname>copy_launcher</pkgname>
   <launchable type="desktop-id">copy_launcher.desktop</launchable>
   <description>
-    <p>Copy Launcher is a modern GTK4 graphical launcher for Windows games (.exe) running through Proton, UMU-Launcher, or Wine. Each game gets its own isolated prefix under the configurable data folder (~/.copy_launcher by default). It features 2:3 cover art Grid and compact List views, automatic scanning of Steam, Heroic, Lutris, Bottles, and Faugus libraries, French metadata and box art from Steam/GOG (with instant offline Steam librarycache seeding), per-game MangoHud/GameMode/UMU toggles, FLiNG trainer integration, WeMod/Wand support, conflict-aware Steam save synchronisation, and SHA-256 verified updates.</p>
-    <p xml:lang="fr">Copy Launcher est un lanceur graphique GTK4 moderne pour jeux Windows (.exe) exécutés via Proton, UMU-Launcher ou Wine. Chaque jeu possède son propre préfixe isolé sous le dossier de données configurable (~/.copy_launcher par défaut). Il propose une galerie de jaquettes 2:3 et une vue Liste compacte, le scan automatique des bibliothèques Steam, Heroic, Lutris, Bottles et Faugus, la récupération des métadonnées et jaquettes en français via Steam/GOG (avec pré-chargement hors-ligne instantané depuis le cache Steam local), l'activation par jeu de MangoHud/GameMode/UMU, le téléchargement sécurisé des trainers FLiNG, l'installation de WeMod/Wand, la synchronisation protégée des sauvegardes avec Steam et un auto-updater vérifié par SHA-256.</p>
+    <p>Copy Launcher is a modern GTK4 graphical launcher for Windows games (.exe) running through Proton, UMU-Launcher, or Wine. Each game gets its own isolated prefix under the configurable data folder (~/.copy_launcher by default). It features 2:3 cover art Grid and compact List views, automatic scanning of Steam, Heroic, Lutris, Bottles, and Faugus libraries, French metadata and box art from Steam/GOG (with instant offline Steam librarycache seeding), per-game MangoHud/GameMode/UMU toggles, a native Linux open-source cheat &amp; memory modifier engine (.CT/JSON tables, RE-UE4SS, BepInEx, live /proc/pid/mem scanner), conflict-aware Steam save synchronisation, and Main/Testing update channels verified with SHA-256.</p>
+    <p xml:lang="fr">Copy Launcher est un lanceur graphique GTK4 moderne pour jeux Windows (.exe) exécutés via Proton, UMU-Launcher ou Wine. Chaque jeu possède son propre préfixe isolé sous le dossier de données configurable (~/.copy_launcher par défaut). Il propose une galerie de jaquettes 2:3 et une vue Liste compacte, le scan automatique des bibliothèques Steam, Heroic, Lutris, Bottles et Faugus, la récupération des métadonnées et jaquettes en français via Steam/GOG (avec pré-chargement hors-ligne instantané depuis le cache Steam local), l'activation par jeu de MangoHud/GameMode/UMU, un moteur de cheats et modificateurs open-source natif Linux (tables .CT/.json, RE-UE4SS, BepInEx et scanner mémoire temps réel avant ou pendant la partie), la synchronisation protégée des sauvegardes avec Steam et un comparateur/auto-updater Main ↔ Testing vérifié par SHA-256.</p>
   </description>
   <screenshots>
     <screenshot type="default">
-      <caption>Galerie de jaquettes 2:3 avec métadonnées françaises et trainers intégrés</caption>
-      <caption xml:lang="en">2:3 box art grid view with metadata, playtime tracking, and trainer integration</caption>
+      <caption>Galerie de jaquettes 2:3 avec métadonnées françaises, canaux Main/Testing et cheats open-source</caption>
+      <caption xml:lang="en">2:3 box art grid view with metadata, Main/Testing channel switch, and open-source cheats</caption>
       <image>https://raw.githubusercontent.com/papycopy/copy_launcher/main/Capture.png</image>
     </screenshot>
   </screenshots>
@@ -35,10 +35,11 @@
     <keyword>proton</keyword>
     <keyword>umu</keyword>
     <keyword>wine</keyword>
-    <keyword>trainer</keyword>
-    <keyword>wemod</keyword>
+    <keyword>cheats</keyword>
+    <keyword>linux</keyword>
   </keywords>
   <releases>
+    <release version="1.3.0-testing.1" type="development" date="2026-12-28"/>
     <release version="1.2.0" date="2026-12-28"/>
     <release version="1.1.16" date="2026-12-27"/>
     <release version="1.1.15" date="2026-12-27"/>

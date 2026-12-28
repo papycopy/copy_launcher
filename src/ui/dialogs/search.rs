@@ -16,7 +16,7 @@ use gtk4::{
 
 use crate::config::{AppRoot, Game};
 use crate::library::{FoundGame, NativeLinuxSteamGame};
-use crate::ui::actions::{UiCtx, spawn_trainer_download};
+use crate::ui::actions::UiCtx;
 use crate::ui::metadata_win;
 use crate::ui::tex_cache::invalidate_textures;
 
@@ -173,7 +173,7 @@ pub fn open_search_window(parent: &ApplicationWindow, ctx: &UiCtx) {
             };
             btn.set_sensitive(false);
             ctx_c.status.set_label(&format!(
-                "✓ {} jeu(x) importé(s) — récupération séquentielle des métadonnées et trainers en arrière-plan…",
+                "✓ {} jeu(x) importé(s) — récupération séquentielle des métadonnées et index cheats en arrière-plan…",
                 added_games.len()
             ));
             ctx_c.refresh();
@@ -235,10 +235,9 @@ fn spawn_batch_enrichment_queue(ctx: UiCtx, games: Vec<Game>) {
     let (tx, rx) = std::sync::mpsc::channel::<usize>();
     let root_th: AppRoot = ctx.root.clone();
     std::thread::spawn(move || {
+        crate::cheats::warm_open_ct_index_quiet(&root_th);
         for (idx, g) in games.into_iter().enumerate() {
             let _ = crate::metadata::fetch_for_game(&root_th, &g);
-            let key = root_th.resolve_game_key(&g.exe);
-            let _ = crate::trainer::fetch_trainer_named(&root_th, &key, &g.name);
             let _ = tx.send(idx + 1);
         }
     });
@@ -390,7 +389,6 @@ fn rebuild_found_list(a: RebuildListArgs<'_>) {
             let fg = fg.clone();
             let c = a.ctx.clone();
             move |btn| {
-                let exe_key = c.root.resolve_game_key(&fg.exe);
                 {
                     let mut gb = c.games.borrow_mut();
                     if gb
@@ -412,18 +410,21 @@ fn rebuild_found_list(a: RebuildListArgs<'_>) {
                 btn.set_sensitive(false);
                 btn.set_label("✓ Ajouté");
                 c.status.set_label(&format!(
-                    "« {} » ajouté — métadonnées et trainer FLiNG en cours…",
+                    "« {} » ajouté — métadonnées et détection cheats en cours…",
                     fg.name
                 ));
                 c.refresh();
                 let added_game = Game::with_name(fg.name.clone(), fg.exe.clone());
                 let c_meta = c.clone();
+                let r_warm = c.root.clone();
+                std::thread::spawn(move || {
+                    crate::cheats::warm_open_ct_index_quiet(&r_warm);
+                });
                 metadata_win::ensure_game_metadata_async(c.root.clone(), added_game, move |res| {
                     if res.is_ok() {
                         c_meta.refresh();
                     }
                 });
-                spawn_trainer_download(&c, exe_key, fg.name.clone(), None);
             }
         });
 

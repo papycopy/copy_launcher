@@ -1,8 +1,8 @@
 // ============================================================================
 // ui/grid_card.rs — mode Grille (« Poster Gallery » 2:3) de Copy Launcher
 //   - Textures GDK mises en cache + fond flouté ambiant pour les bannières 16:9
-//   - Distinction sémantique claire : badge flottant `🎯 FLiNG` vs bouton `W` WeMod
-//   - Sous-titre `Année • Studio` jamais tronqué sur l'année en mode Compact (S)
+//   - Pastille flottante `🎮 Cheats dispo` / `🎮 N actif(s)` sur les jeux compatibles
+//   - Bouton rapide `🎮` + menu d'options `▾` actifs avant comme pendant le jeu
 // ============================================================================
 
 use std::path::PathBuf;
@@ -18,17 +18,6 @@ use super::metadata_win;
 use super::tex_cache::{cached_proton_list, load_poster_2x3_texture};
 use crate::config::{self, AppRoot, Game, GridScale};
 use crate::metadata::{self, GameMetadata};
-
-pub fn short_trainer_label(name: &str) -> String {
-    let decoded = name.replace("%20", " ");
-    if decoded.chars().count() > 26 {
-        let mut s: String = decoded.chars().take(24).collect();
-        s.push('…');
-        s
-    } else {
-        decoded
-    }
-}
 
 fn monogram_initials(title: &str) -> String {
     let words: Vec<&str> = title
@@ -65,7 +54,7 @@ fn monogram_gradient_class(title: &str) -> &'static str {
 }
 
 /// Sous-titre concis plaçant l'année (ou le temps de jeu) EN TÊTE pour ne jamais
-/// être coupé en mode Compact (`140 px`), sans mélanger le badge FLiNG au texte.
+/// être coupé en mode Compact (`140 px`).
 pub fn short_card_subtitle(meta: Option<&GameMetadata>, game: &Game) -> String {
     let pt_opt = config::format_playtime_fr(game.playtime_secs);
     if let Some(m) = meta {
@@ -114,7 +103,6 @@ fn build_poster_visual(root: &AppRoot, game: &Game, scale: GridScale) -> GtkBox 
     box_frame.add_css_class("grid-poster-wrap");
     box_frame.set_cursor_from_name(Some("pointer"));
 
-    // Amorçage instantané (0 ms) depuis le cache local Steam si présent
     let _ = metadata::seed_covers_from_local_steam_cache(root, &game.exe);
 
     let poster = metadata::poster_path(root, &game.exe);
@@ -213,8 +201,7 @@ pub fn build_grid_card(
         });
     }
 
-    let trainers = crate::trainer::list_trainers(root, &game.exe);
-    let has_trainer = !trainers.is_empty();
+    let cheat_sum = crate::cheats::summarize_game_cheats(root, game);
 
     // ---------- Affiche 2:3 + badges flottants haute lisibilité ----------
     let overlay = Overlay::new();
@@ -278,15 +265,24 @@ pub fn build_grid_card(
         overlay.add_overlay(&sc_pill);
     }
 
-    if has_trainer {
-        let tr_pill = Label::new(Some("🎯 FLiNG"));
-        tr_pill.add_css_class("poster-badge-trainer");
-        tr_pill.set_halign(Align::Start);
-        tr_pill.set_valign(Align::End);
-        tr_pill.set_margin_start(7);
-        tr_pill.set_margin_bottom(7);
-        tr_pill.set_can_target(false);
-        overlay.add_overlay(&tr_pill);
+    if cheat_sum.active_count > 0 {
+        let ch_pill = Label::new(Some(&format!("🎮 {} actif", cheat_sum.active_count)));
+        ch_pill.add_css_class("poster-badge-cheats-active");
+        ch_pill.set_halign(Align::Start);
+        ch_pill.set_valign(Align::End);
+        ch_pill.set_margin_start(7);
+        ch_pill.set_margin_bottom(7);
+        ch_pill.set_can_target(false);
+        overlay.add_overlay(&ch_pill);
+    } else if cheat_sum.is_compatible() {
+        let ch_pill = Label::new(Some("🎮 Cheats dispo"));
+        ch_pill.add_css_class("poster-badge-cheats");
+        ch_pill.set_halign(Align::Start);
+        ch_pill.set_valign(Align::End);
+        ch_pill.set_margin_start(7);
+        ch_pill.set_margin_bottom(7);
+        ch_pill.set_can_target(false);
+        overlay.add_overlay(&ch_pill);
     }
 
     card.append(&overlay);
@@ -322,11 +318,9 @@ pub fn build_grid_card(
     text_box.append(&sub_lbl);
     footer.append(&text_box);
 
-    // Sélecteurs Proton (en cache mémoire) & Trainer dans le menu ▾
-    let (proton_combo, trainer_combo, selected_proton) =
-        build_proton_and_trainer_dropdowns(root, game, &trainers);
+    let (proton_combo, selected_proton) = build_proton_dropdown(game);
 
-    // Barre d'actions : [ ▶ vert (jeu + FLiNG) ] [ W bleu (WeMod) ] (ou [ ■ rouge ]) + [ ▾ ]
+    // Barre d'actions : [ ▶ vert (ou ■ rouge) ] + [ 🎮 Cheats ] + [ ▾ Options ]
     let btn_row = GtkBox::new(Orientation::Horizontal, 5);
 
     let play_btn = Button::new();
@@ -336,21 +330,15 @@ pub fn build_grid_card(
     play_btn.set_hexpand(true);
     play_btn.add_css_class("grid-btn-play-green");
     play_btn.set_cursor_from_name(Some("pointer"));
-    play_btn.set_tooltip_text(Some(&if has_trainer {
-        format!("Lancer « {} » (+ trainer FLiNG actif)", game.name)
+    play_btn.set_tooltip_text(Some(&if cheat_sum.active_count > 0 {
+        format!(
+            "Lancer « {} » ({} cheat(s) open-source pré-activé(s))",
+            game.name, cheat_sum.active_count
+        )
     } else {
         format!("Lancer « {} »", game.name)
     }));
     play_btn.set_visible(!is_running);
-
-    let wemod_btn = Button::new();
-    let w_lbl = Label::new(Some("W"));
-    wemod_btn.set_child(Some(&w_lbl));
-    wemod_btn.set_hexpand(true);
-    wemod_btn.add_css_class("grid-btn-wemod-blue");
-    wemod_btn.set_cursor_from_name(Some("pointer"));
-    wemod_btn.set_tooltip_text(Some(&format!("Lancer « {} » avec WeMod / Wand", game.name)));
-    wemod_btn.set_visible(!is_running);
 
     let stop_btn = Button::new();
     let stop_icon = Image::from_icon_name("media-playback-stop-symbolic");
@@ -362,32 +350,31 @@ pub fn build_grid_card(
     stop_btn.set_tooltip_text(Some(&format!("Arrêter « {} »", game.name)));
     stop_btn.set_visible(is_running);
 
+    let cheats_btn = Button::with_label("🎮");
+    cheats_btn.add_css_class("grid-btn-cheats");
+    if cheat_sum.active_count > 0 {
+        cheats_btn.add_css_class("grid-btn-cheats-active");
+    }
+    cheats_btn.set_cursor_from_name(Some("pointer"));
+    cheats_btn.set_tooltip_text(Some(if is_running {
+        "Activer ou modifier les cheats open-source en direct pendant la partie"
+    } else {
+        "Configurer les cheats & modificateurs open-source avant le lancement"
+    }));
+
     let opts_btn = MenuButton::builder()
         .icon_name("pan-down-symbolic")
-        .tooltip_text("Options du jeu, favori, dossiers, Proton & Trainers")
+        .tooltip_text("Options du jeu, Cheats open-source, Proton, Favori & Dossiers")
         .build();
     opts_btn.add_css_class("grid-btn-chevron");
 
-    let pop = connect_options_popover(game, &proton_combo, trainer_combo.as_ref(), &actions);
+    let pop = connect_options_popover(game, &proton_combo, &actions);
     opts_btn.set_popover(Some(&pop));
 
     play_btn.connect_clicked({
-        let get_p = selected_proton.clone();
-        let tc = trainer_combo;
-        let trs = trainers;
-        let on_launch = actions.on_launch;
-        move |_| {
-            let sel_tr = tc
-                .as_ref()
-                .and_then(|c| trs.get(c.selected() as usize).cloned());
-            (on_launch)(get_p(), sel_tr);
-        }
-    });
-
-    wemod_btn.connect_clicked({
         let get_p = selected_proton;
-        let on_wemod = actions.on_launch_wemod;
-        move |btn| (on_wemod)(get_p(), btn)
+        let on_launch = actions.on_launch;
+        move |_| (on_launch)(get_p())
     });
 
     stop_btn.connect_clicked({
@@ -395,14 +382,19 @@ pub fn build_grid_card(
         move |_| (on_stop)()
     });
 
-    for w in [&play_btn, &wemod_btn, &stop_btn] {
+    cheats_btn.connect_clicked({
+        let on_cheats = actions.on_cheats;
+        move |_| (on_cheats)()
+    });
+
+    for w in [&play_btn, &stop_btn, &cheats_btn] {
         w.set_valign(Align::Fill);
     }
     opts_btn.set_valign(Align::Fill);
 
     btn_row.append(&play_btn);
-    btn_row.append(&wemod_btn);
     btn_row.append(&stop_btn);
+    btn_row.append(&cheats_btn);
     btn_row.append(&opts_btn);
     footer.append(&btn_row);
 
@@ -410,15 +402,9 @@ pub fn build_grid_card(
     card
 }
 
-pub fn build_proton_and_trainer_dropdowns(
-    root: &AppRoot,
+pub fn build_proton_dropdown(
     game: &Game,
-    trainers: &[PathBuf],
-) -> (
-    DropDown,
-    Option<DropDown>,
-    impl Fn() -> Option<PathBuf> + Clone + 'static,
-) {
+) -> (DropDown, impl Fn() -> Option<PathBuf> + Clone + 'static) {
     let proton_paths = cached_proton_list();
     let mut proton_labels: Vec<String> = vec!["Proton : auto".to_string()];
     for p in proton_paths.iter() {
@@ -437,27 +423,6 @@ pub fn build_proton_and_trainer_dropdowns(
         .map(|pos| pos as u32 + 1);
     proton_combo.set_selected(initial_p.unwrap_or(0));
 
-    let trainer_combo: Option<DropDown> = (trainers.len() >= 2).then(|| {
-        let tlabels: Vec<String> = trainers
-            .iter()
-            .map(|t| {
-                short_trainer_label(
-                    &t.file_name()
-                        .map(|x| x.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| t.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        let trefs: Vec<&str> = tlabels.iter().map(String::as_str).collect();
-        let tc = DropDown::from_strings(&trefs);
-        let latest = crate::trainer::find_latest_trainer(root, &game.exe);
-        let idx = latest
-            .as_ref()
-            .and_then(|l| trainers.iter().position(|t| t == l));
-        tc.set_selected(idx.map(|i| i as u32).unwrap_or(0));
-        tc
-    });
-
     let pp = proton_paths;
     let pc = proton_combo.clone();
     let selected_proton = move || -> Option<PathBuf> {
@@ -469,13 +434,12 @@ pub fn build_proton_and_trainer_dropdowns(
         }
     };
 
-    (proton_combo, trainer_combo, selected_proton)
+    (proton_combo, selected_proton)
 }
 
 pub fn connect_options_popover(
     game: &Game,
     proton_combo: &DropDown,
-    trainer_combo: Option<&DropDown>,
     actions: &GameActions,
 ) -> Popover {
     let pop = Popover::new();
@@ -491,15 +455,10 @@ pub fn connect_options_popover(
     pop_box.append(&p_cap);
     pop_box.append(proton_combo);
 
-    if let Some(tc) = trainer_combo {
-        let t_cap = Label::new(Some("Trainer FLiNG actif"));
-        t_cap.set_xalign(0.0);
-        t_cap.add_css_class("field-caption");
-        pop_box.append(&t_cap);
-        pop_box.append(tc);
-    }
-
     pop_box.append(&Separator::new(Orientation::Horizontal));
+
+    let cheats_item = Button::with_label("🎮 Cheats & Modificateurs…");
+    cheats_item.add_css_class("suggested-action");
 
     let fav_label = if game.favorite {
         "★ Retirer des favoris"
@@ -512,22 +471,19 @@ pub fn connect_options_popover(
     let edit_item = Button::with_label("✏ Modifier le jeu");
     let dir_item = Button::with_label("📂 Ouvrir le dossier du jeu");
     let pfx_item = Button::with_label("📁 Ouvrir le préfixe Proton");
-    let dl_tr_item = Button::with_label("⬇ Télécharger Trainer FLiNG");
-    let find_tr_item = Button::with_label("🔎 Chercher un autre Trainer");
     let sync_item = Button::with_label("🔄 Synchro sauvegardes Steam");
     let log_item = Button::with_label("📜 Journal de lancement");
     let rm_item = Button::with_label("🗑 Retirer le jeu…");
     rm_item.add_css_class("destructive-action");
 
     for item in [
+        &cheats_item,
         &fav_item,
         &info_item,
         &lopts_item,
         &edit_item,
         &dir_item,
         &pfx_item,
-        &dl_tr_item,
-        &find_tr_item,
         &sync_item,
         &log_item,
         &rm_item,
@@ -538,6 +494,10 @@ pub fn connect_options_popover(
         pop_box.append(item);
     }
 
+    cheats_item.connect_clicked({
+        let cb = actions.on_cheats.clone();
+        move |_| (cb)()
+    });
     fav_item.connect_clicked({
         let cb = actions.on_toggle_fav.clone();
         move |_| (cb)()
@@ -560,14 +520,6 @@ pub fn connect_options_popover(
     });
     pfx_item.connect_clicked({
         let cb = actions.on_open_prefix_dir.clone();
-        move |_| (cb)()
-    });
-    dl_tr_item.connect_clicked({
-        let cb = actions.on_download_trainer.clone();
-        move |b| (cb)(b)
-    });
-    find_tr_item.connect_clicked({
-        let cb = actions.on_find_trainer.clone();
         move |_| (cb)()
     });
     sync_item.connect_clicked({
@@ -610,13 +562,10 @@ mod tests {
     }
 
     #[test]
-    fn monogram_initials_and_short_trainer_label_handle_unicode_safely() {
+    fn monogram_initials_handle_unicode_safely() {
         assert_eq!(monogram_initials("Clair Obscur: Expedition 33"), "CO");
         assert_eq!(monogram_initials("Hades"), "HA");
         assert_eq!(monogram_initials("Édition Spéciale"), "ÉS");
         assert!(monogram_gradient_class("Hades").starts_with("monogram-grad-"));
-
-        let lbl = short_trainer_label("Clair%20Obscur%20Édition%20Trainer%20v1.2.exe");
-        assert!(!lbl.contains("%20") && lbl.ends_with('…'));
     }
 }

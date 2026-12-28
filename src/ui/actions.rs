@@ -13,17 +13,16 @@ use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, Label, ListBox, Orientation, Window};
 
 use super::dialogs::{
-    BusyWin, open_edit_game_window, open_folder_in_file_manager, open_launch_options_window,
-    open_log_window, open_remove_game_dialog, open_sync_conflict_dialog, open_sync_window,
-    open_trainer_search_window,
+    BusyWin, open_cheats_window, open_edit_game_window, open_folder_in_file_manager,
+    open_launch_options_window, open_log_window, open_remove_game_dialog,
+    open_sync_conflict_dialog, open_sync_window,
 };
 use super::metadata_win;
-use super::wemod_ui;
 use crate::config::{AppRoot, Game, GameList};
 use crate::prefix::SyncLaunchPolicy;
 
 pub type Rows = Rc<RefCell<Vec<GtkBox>>>;
-pub type Running = Rc<RefCell<HashMap<String, (u32, Option<u32>, Instant)>>>;
+pub type Running = Rc<RefCell<HashMap<String, (u32, Instant)>>>;
 
 /// Contexte UI partagé éliminant les signatures à 8+ arguments.
 #[derive(Clone)]
@@ -47,23 +46,19 @@ impl UiCtx {
     }
 }
 
-pub type LaunchFn = Rc<dyn Fn(Option<PathBuf>, Option<PathBuf>)>;
-pub type WemodLaunchFn = Rc<dyn Fn(Option<PathBuf>, &Button)>;
-pub type ButtonActionFn = Rc<dyn Fn(&Button)>;
+pub type LaunchFn = Rc<dyn Fn(Option<PathBuf>)>;
 pub type SimpleActionFn = Rc<dyn Fn()>;
 
 /// Ensemble complet d'actions attachées à une carte Grille ou une ligne Liste.
 pub struct GameActions {
     pub on_launch: LaunchFn,
-    pub on_launch_wemod: WemodLaunchFn,
     pub on_stop: SimpleActionFn,
+    pub on_cheats: SimpleActionFn,
     pub on_toggle_fav: SimpleActionFn,
     pub on_info: Rc<dyn Fn()>,
     pub on_edit: SimpleActionFn,
     pub on_open_game_dir: SimpleActionFn,
     pub on_open_prefix_dir: SimpleActionFn,
-    pub on_download_trainer: ButtonActionFn,
-    pub on_find_trainer: SimpleActionFn,
     pub on_sync: SimpleActionFn,
     pub on_log: SimpleActionFn,
     pub on_launch_opts: SimpleActionFn,
@@ -80,7 +75,7 @@ pub fn check_and_track_running(root: &AppRoot, game: &Game, running: &Running) -
     if pfx_dir.exists() && crate::prefix::game_process_running(&pfx_dir, &game.exe) {
         running
             .borrow_mut()
-            .insert(key_str, (0, None, Instant::now() - Duration::from_secs(30)));
+            .insert(key_str, (0, Instant::now() - Duration::from_secs(30)));
         true
     } else {
         false
@@ -93,36 +88,8 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
     let on_launch: LaunchFn = {
         let c = ctx.clone();
         let g = game.clone();
-        Rc::new(move |sel_proton, sel_trainer| {
-            prelaunch_unified(&c, &g, sel_proton, sel_trainer, false);
-        })
-    };
-
-    let on_launch_wemod: WemodLaunchFn = {
-        let c = ctx.clone();
-        let g = game.clone();
-        Rc::new(move |sel_proton, btn| {
-            if crate::wemod::is_installed(&c.root) {
-                prelaunch_unified(&c, &g, sel_proton, None, true);
-            } else {
-                let parent_win = btn.root().and_then(|rt| rt.downcast::<Window>().ok());
-                let after_install: Rc<dyn Fn()> = {
-                    let c_after = c.clone();
-                    let g_after = g.clone();
-                    let p_after = sel_proton.clone();
-                    Rc::new(move || {
-                        prelaunch_unified(&c_after, &g_after, p_after.clone(), None, true);
-                    })
-                };
-                wemod_ui::open_wemod_missing_dialog(
-                    parent_win.as_ref(),
-                    &c.root,
-                    &g.name,
-                    &c.status,
-                    c.refresh_cb(),
-                    Some(after_install),
-                );
-            }
+        Rc::new(move |sel_proton| {
+            prelaunch_unified(&c, &g, sel_proton);
         })
     };
 
@@ -130,6 +97,14 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
         let c = ctx.clone();
         let g = game.clone();
         Rc::new(move || stop_running_game(&c, &g))
+    };
+
+    let on_cheats: SimpleActionFn = {
+        let c = ctx.clone();
+        let g = game.clone();
+        Rc::new(move || {
+            let _ = open_cheats_window(&c, &g);
+        })
     };
 
     let on_toggle_fav: SimpleActionFn = {
@@ -191,25 +166,6 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
         Rc::new(move || open_folder_in_file_manager(&pfx, &st))
     };
 
-    let on_download_trainer: ButtonActionFn = {
-        let c = ctx.clone();
-        let n = game.name.clone();
-        let key = ctx.root.resolve_game_key(&game.exe);
-        Rc::new(move |btn| {
-            btn.set_sensitive(false);
-            c.status.set_label(&format!(
-                "Téléchargement du trainer FLiNG pour « {n} » en cours…"
-            ));
-            spawn_trainer_download(&c, key.clone(), n.clone(), Some(btn.clone()));
-        })
-    };
-
-    let on_find_trainer: SimpleActionFn = {
-        let c = ctx.clone();
-        let g = game.clone();
-        Rc::new(move || open_trainer_search_window(&c, &g))
-    };
-
     let on_sync: SimpleActionFn = {
         let c = ctx.clone();
         let g = game.clone();
@@ -236,15 +192,13 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
 
     GameActions {
         on_launch,
-        on_launch_wemod,
         on_stop,
+        on_cheats,
         on_toggle_fav,
         on_info,
         on_edit,
         on_open_game_dir,
         on_open_prefix_dir,
-        on_download_trainer,
-        on_find_trainer,
         on_sync,
         on_log,
         on_launch_opts,
@@ -256,17 +210,15 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
 pub fn stop_running_game(ctx: &UiCtx, game: &Game) {
     let pfx = ctx.root.game_prefix(&game.exe);
     let key = game.exe.to_string_lossy().into_owned();
+    crate::cheats::stop_live_session(&game.exe);
     let elapsed_opt = ctx
         .running
         .borrow_mut()
         .remove(&key)
-        .map(|(gpid, tpid, started)| {
+        .map(|(gpid, started)| {
             crate::prefix::stop_prefix(&pfx, game.proton.as_deref().map(Path::new));
             if gpid > 0 {
                 crate::prefix::stop(gpid);
-            }
-            if let Some(tp) = tpid {
-                crate::prefix::stop(tp);
             }
             started.elapsed().as_secs()
         });
@@ -287,77 +239,25 @@ pub fn stop_running_game(ctx: &UiCtx, game: &Game) {
     ctx.refresh();
 }
 
-pub fn spawn_trainer_download(
-    ctx: &UiCtx,
-    dir_key: String,
-    title: String,
-    btn_to_reenable: Option<Button>,
-) {
-    let (tx, rx) = std::sync::mpsc::channel::<Result<PathBuf, String>>();
-    let r_thread = ctx.root.clone();
-    std::thread::spawn(move || {
-        let res = crate::trainer::fetch_trainer_named(&r_thread, &dir_key, &title)
-            .map_err(|e| format!("{e:#}"));
-        let _ = tx.send(res);
-    });
-    let rx = Rc::new(RefCell::new(rx));
-    let c = ctx.clone();
-    gtk4::glib::timeout_add_local(Duration::from_millis(250), move || {
-        use std::sync::mpsc::TryRecvError;
-        match rx.borrow_mut().try_recv() {
-            Ok(Ok(p)) => {
-                if let Some(b) = &btn_to_reenable {
-                    b.set_sensitive(true);
-                }
-                c.status
-                    .set_label(&format!("Trainer FLiNG installé : {}", p.display()));
-                c.refresh();
-                gtk4::glib::ControlFlow::Break
-            }
-            Ok(Err(e)) => {
-                if let Some(b) = &btn_to_reenable {
-                    b.set_sensitive(true);
-                }
-                c.status.set_label(&format!(
-                    "Trainer FLiNG non trouvé automatiquement ({e}) — utilisez « 🔎 Chercher un autre Trainer »."
-                ));
-                gtk4::glib::ControlFlow::Break
-            }
-            Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-            Err(_) => {
-                if let Some(b) = &btn_to_reenable {
-                    b.set_sensitive(true);
-                }
-                gtk4::glib::ControlFlow::Break
-            }
-        }
-    });
-}
-
 // ----------------------------------------------------------------------------
 // Chaîne unifiée de pré-vol au lancement :
 //   1. Nettoyage préventif du préfixe (avec sauvegarde auto) si Proton a changé ;
 //   2. Détection de conflit de sauvegardes si le préfixe local est plus récent que Steam ;
 //   3. Avertissement / démarrage automatique du client Steam si fermé ;
-//   4. Lancement effectif (jeu + trainer FLiNG, ou WeMod + jeu).
+//   4. Lancement effectif (avec hooks moteur & cheats mémoire open-source pré-activés).
 // ----------------------------------------------------------------------------
 
-fn prelaunch_unified(
-    ctx: &UiCtx,
-    game0: &Game,
-    sel_proton: Option<PathBuf>,
-    sel_trainer: Option<PathBuf>,
-    we_mod: bool,
-) {
-    let mut g = game0.clone();
-    g.proton = sel_proton.map(|p| p.to_string_lossy().into_owned());
-    let saved_proton = ctx
+fn prelaunch_unified(ctx: &UiCtx, game0: &Game, sel_proton: Option<PathBuf>) {
+    let mut g = ctx
         .games
         .borrow()
         .games
         .iter()
-        .find(|x| crate::library::same_exe_path(&x.exe, &g.exe))
-        .and_then(|x| x.proton.clone());
+        .find(|x| crate::library::same_exe_path(&x.exe, &game0.exe))
+        .cloned()
+        .unwrap_or_else(|| game0.clone());
+    let saved_proton = g.proton.clone();
+    g.proton = sel_proton.map(|p| p.to_string_lossy().into_owned());
 
     let prefix_dir = ctx.root.game_prefix(&g.exe);
     if saved_proton != g.proton
@@ -394,54 +294,42 @@ fn prelaunch_unified(
                         g_next.name
                     )),
                 }
-                sync_conflict_gate(&c_clean, &g_next, sel_trainer.clone(), we_mod);
+                sync_conflict_gate(&c_clean, &g_next);
             },
             move || c_cancel.refresh(),
         );
         return;
     }
 
-    sync_conflict_gate(ctx, &g, sel_trainer, we_mod);
+    sync_conflict_gate(ctx, &g);
 }
 
-fn sync_conflict_gate(ctx: &UiCtx, game: &Game, sel_trainer: Option<PathBuf>, we_mod: bool) {
+fn sync_conflict_gate(ctx: &UiCtx, game: &Game) {
     if crate::prefix::has_newer_local_saves_conflict(&ctx.root, game) {
         let c = ctx.clone();
         let g = game.clone();
         open_sync_conflict_dialog(&game.name, move |chosen_policy| {
-            steam_gate_then_execute(&c, &g, sel_trainer.clone(), we_mod, chosen_policy);
+            steam_gate_then_execute(&c, &g, chosen_policy);
         });
     } else {
-        steam_gate_then_execute(ctx, game, sel_trainer, we_mod, SyncLaunchPolicy::SafeAuto);
+        steam_gate_then_execute(ctx, game, SyncLaunchPolicy::SafeAuto);
     }
 }
 
-fn steam_gate_then_execute(
-    ctx: &UiCtx,
-    game: &Game,
-    sel_trainer: Option<PathBuf>,
-    we_mod: bool,
-    policy: SyncLaunchPolicy,
-) {
+fn steam_gate_then_execute(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
     if crate::prefix::is_steam_game(&game.exe) && !crate::prefix::steam_client_running() {
         let appid = crate::prefix::steam_appid(&game.exe);
         let c = ctx.clone();
         let g = game.clone();
         open_steam_client_confirm(game, appid, move || {
-            execute_launch(&c, &g, sel_trainer, we_mod, policy);
+            execute_launch(&c, &g, policy);
         });
     } else {
-        execute_launch(ctx, game, sel_trainer, we_mod, policy);
+        execute_launch(ctx, game, policy);
     }
 }
 
-fn execute_launch(
-    ctx: &UiCtx,
-    game: &Game,
-    sel_trainer: Option<PathBuf>,
-    we_mod: bool,
-    policy: SyncLaunchPolicy,
-) {
+fn execute_launch(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
     {
         let mut gb = ctx.games.borrow_mut();
         if let Some(gm) = gb
@@ -454,52 +342,17 @@ fn execute_launch(
         let _ = gb.save(&ctx.root);
     }
 
-    if we_mod {
-        execute_wemod_launch(ctx, game, policy);
-    } else {
-        execute_normal_launch(ctx, game, sel_trainer, policy);
-    }
-}
-
-fn execute_normal_launch(
-    ctx: &UiCtx,
-    game: &Game,
-    sel_trainer: Option<PathBuf>,
-    policy: SyncLaunchPolicy,
-) {
     match crate::prefix::launch_with_policy(&ctx.root, game, policy) {
         Ok(pid) => {
-            let resolved_trainer =
-                sel_trainer.or_else(|| crate::trainer::find_latest_trainer(&ctx.root, &game.exe));
             let key = game.exe.to_string_lossy().into_owned();
-            ctx.running
-                .borrow_mut()
-                .insert(key.clone(), (pid, None, Instant::now()));
+            ctx.running.borrow_mut().insert(key, (pid, Instant::now()));
+            let sum = crate::cheats::summarize_game_cheats(&ctx.root, game);
             ctx.refresh();
-
-            if let Some(tr_path) = resolved_trainer {
+            if sum.active_count > 0 {
                 ctx.status.set_label(&format!(
-                    "« {} » lancé (pid {pid}) — lancement du trainer FLiNG dans 2,5 s…",
-                    game.name
+                    "« {} » lancé (pid {pid}) — {} cheat(s) open-source actif(s).",
+                    game.name, sum.active_count
                 ));
-                let c = ctx.clone();
-                let g_c = game.clone();
-                gtk4::glib::timeout_add_local(Duration::from_millis(2500), move || {
-                    if c.running.borrow().contains_key(&key) {
-                        let tr =
-                            crate::trainer::spawn_trainer(&c.root, &g_c, Some(tr_path.as_path()));
-                        if let Some(entry) = c.running.borrow_mut().get_mut(&key) {
-                            entry.1 = tr;
-                        }
-                        if let Some(tpid) = tr {
-                            c.status.set_label(&format!(
-                                "« {} » lancé (pid {pid}) — trainer FLiNG actif (pid {tpid})",
-                                g_c.name
-                            ));
-                        }
-                    }
-                    gtk4::glib::ControlFlow::Break
-                });
             } else {
                 ctx.status
                     .set_label(&format!("« {} » lancé (pid {pid})", game.name));
@@ -509,70 +362,6 @@ fn execute_normal_launch(
             .status
             .set_label(&format!("Lancement impossible : {e:#}")),
     }
-}
-
-fn execute_wemod_launch(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
-    let first_setup = crate::wemod::needs_first_setup(&ctx.root, game);
-    let busy = first_setup.then(|| {
-        BusyWin::show(
-            "Lancement de WeMod",
-            &format!(
-                "Premier lancement de WeMod + « {} » : préparation du préfixe \
-(.NET 4.8, polices, registre)… cela peut prendre plusieurs minutes.",
-                game.name
-            ),
-        )
-    });
-    let (tx, rx) = std::sync::mpsc::channel::<Result<(u32, u32), String>>();
-    let r2 = ctx.root.clone();
-    let g2c = game.clone();
-    std::thread::spawn(move || {
-        let res = crate::wemod::launch_with_game_and_policy(
-            &r2,
-            &g2c,
-            g2c.proton.as_deref().map(Path::new),
-            policy,
-        )
-        .map_err(|e| format!("{e:#}"));
-        let _ = tx.send(res);
-    });
-    ctx.status
-        .set_label(&format!("Lancement de WeMod + « {} »…", game.name));
-    let rx = Rc::new(RefCell::new(rx));
-    let c = ctx.clone();
-    let key = game.exe.to_string_lossy().into_owned();
-    let gname = game.name.clone();
-    gtk4::glib::timeout_add_local(Duration::from_millis(250), move || {
-        use std::sync::mpsc::TryRecvError;
-        match rx.borrow_mut().try_recv() {
-            Ok(Ok((gpid, wpid))) => {
-                if let Some(b) = &busy {
-                    b.close();
-                }
-                c.running
-                    .borrow_mut()
-                    .insert(key.clone(), (gpid, Some(wpid), Instant::now()));
-                c.status
-                    .set_label(&format!("WeMod + « {gname} » lancés (pid {gpid})"));
-                c.refresh();
-                gtk4::glib::ControlFlow::Break
-            }
-            Ok(Err(e)) => {
-                if let Some(b) = &busy {
-                    b.close();
-                }
-                c.status.set_label(&format!("WeMod : {e}"));
-                gtk4::glib::ControlFlow::Break
-            }
-            Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-            Err(_) => {
-                if let Some(b) = &busy {
-                    b.close();
-                }
-                gtk4::glib::ControlFlow::Break
-            }
-        }
-    });
 }
 
 fn open_steam_client_confirm(

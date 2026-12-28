@@ -371,12 +371,13 @@ fn perform_update_inner(
                     &[
                         "--non-interactive",
                         "install",
+                        "--oldpackage",
                         "--allow-unsigned-rpm",
                         pkg_str,
                     ],
                 )?;
             } else {
-                run_privileged_install("rpm", &["-Uvh", "--replacepkgs", pkg_str])?;
+                run_privileged_install("rpm", &["-Uvh", "--oldpackage", "--replacepkgs", pkg_str])?;
             }
             Ok(format!(
                 "Copy Launcher v{} installé avec succès (.rpm).",
@@ -499,6 +500,7 @@ mod tests {
             url: "https://example.invalid/release".to_string(),
             notes: "Test E2E".to_string(),
             published_at: None,
+            prerelease: false,
             assets: vec![ReleaseAsset {
                 name: "copy_launcher-9.9.9-x86_64".to_string(),
                 browser_download_url: asset_url,
@@ -548,6 +550,7 @@ mod tests {
             url: String::new(),
             notes: String::new(),
             published_at: None,
+            prerelease: false,
             assets: vec![bad_asset.clone()],
         };
         let (tx, _rx) = std::sync::mpsc::channel();

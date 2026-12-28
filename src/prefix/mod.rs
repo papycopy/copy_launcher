@@ -14,13 +14,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use discovery::{
     find_proton, find_umu_run, find_wine, is_steam_game, list_proton, mounted_game_volumes,
-    resolve_host_path, start_steam_background, steam_appid, steam_client_running,
-    steam_install_path, steam_libraries, steam_roots, user_homes,
+    resolve_host_path, start_steam_background, steam_appid, steam_client_running, steam_libraries,
+    steam_roots, user_homes,
 };
-pub use env::{append_log, redirect_to_log};
 pub use proc::{
-    LaunchExtras, game_process_running, run_prefixed, run_prefixed_with_extras, stop,
-    stop_in_prefix, stop_prefix,
+    LaunchExtras, find_game_pid, game_process_running, run_prefixed_with_extras, stop, stop_prefix,
 };
 
 use crate::config::{AppRoot, Game, GameList};
@@ -136,7 +134,14 @@ pub fn launch_with_policy(root: &AppRoot, game: &Game, policy: SyncLaunchPolicy)
         }
     }
 
-    let extras = LaunchExtras::from_game(game);
+    let mut extras = LaunchExtras::from_game(game);
+    // Prépare éventuellement le débloqueur open-source du moteur (UE4SS / BepInEx)
+    if let Ok(hook_envs) = crate::cheats::prepare_prelaunch_hooks(root, game) {
+        for (k, v) in hook_envs {
+            extras.custom_env.push((k, v));
+        }
+    }
+
     let pid = run_prefixed_with_extras(
         &prefix_dir,
         &game.exe,
@@ -145,7 +150,10 @@ pub fn launch_with_policy(root: &AppRoot, game: &Game, policy: SyncLaunchPolicy)
         &extras,
     )?;
 
-    spawn_detached_session_watcher(root, &game.exe, pid, None);
+    // Si des cheats mémoire (.CT / .json) sont pré-activés, démarre leur worker temps réel
+    crate::cheats::sync_live_session_for_game(root, game);
+
+    spawn_detached_session_watcher(root, &game.exe, pid);
     Ok(pid)
 }
 
@@ -166,15 +174,10 @@ fn is_current_prefix_generation(prefix_dir: &Path, token: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Démarre un sous-processus détaché `copy_launcher --watch-session <exe> <pid> <token> [wpid]`
-/// afin que l'enregistrement du temps de jeu, le `sync_push` des sauvegardes vers Steam
-/// et la fermeture différée de WeMod s'exécutent même si l'interface GTK4 est fermée.
-pub fn spawn_detached_session_watcher(
-    root: &AppRoot,
-    game_exe: &Path,
-    wrapper_pid: u32,
-    wemod_pid: Option<u32>,
-) {
+/// Démarre un sous-processus détaché `copy_launcher --watch-session <exe> <pid> <token>`
+/// afin que l'enregistrement du temps de jeu et le `sync_push` des sauvegardes vers Steam
+/// s'exécutent même si l'interface GTK4 est fermée.
+pub fn spawn_detached_session_watcher(root: &AppRoot, game_exe: &Path, wrapper_pid: u32) {
     let prefix_dir = root.game_prefix(game_exe);
     let token = next_prefix_generation_token(&prefix_dir);
 
@@ -185,11 +188,8 @@ pub fn spawn_detached_session_watcher(
         cmd.arg("--watch-session")
             .arg(game_exe)
             .arg(wrapper_pid.to_string())
-            .arg(&token);
-        if let Some(wp) = wemod_pid {
-            cmd.arg(wp.to_string());
-        }
-        cmd.env("COPY_LAUNCHER_HOME", &root.0)
+            .arg(&token)
+            .env("COPY_LAUNCHER_HOME", &root.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -201,23 +201,21 @@ pub fn spawn_detached_session_watcher(
         }
     }
 
-    // Repli en thread interne si `/proc/self/exe` n'est pas relançable (ex. test unitaire)
     let r_clone = root.clone();
     let exe_clone = game_exe.to_path_buf();
     std::thread::spawn(move || {
-        run_session_watcher_blocking(&r_clone, &exe_clone, wrapper_pid, &token, wemod_pid);
+        run_session_watcher_blocking(&r_clone, &exe_clone, wrapper_pid, &token);
     });
 }
 
 /// Point d'entrée exécuté par `copy_launcher --watch-session` : attend la fin réelle
-/// du jeu, met à jour `playtime_secs` + `last_played`, synchronise les sauvegardes
-/// vers Steam et referme proprement WeMod le cas échéant.
+/// du jeu, met à jour `playtime_secs` + `last_played` et synchronise les sauvegardes
+/// vers Steam.
 pub fn run_session_watcher_blocking(
     root: &AppRoot,
     game_exe: &Path,
     wrapper_pid: u32,
     token: &str,
-    wemod_pid: Option<u32>,
 ) {
     let started = Instant::now();
     let prefix_dir = root.game_prefix(game_exe);
@@ -286,14 +284,6 @@ pub fn run_session_watcher_blocking(
                 crate::sync::snapshot_saves_before_overwrite(&bkp, &steam_pfx, &folders);
                 crate::sync::sync_push(&steam_pfx, &launcher_pfx, &folders);
             }
-        }
-    }
-
-    if let Some(wpid) = wemod_pid {
-        std::thread::sleep(Duration::from_secs(6));
-        if is_current_prefix_generation(&prefix_dir, token) {
-            stop_in_prefix(&prefix_dir, Some("wemod_bin"));
-            stop(wpid);
         }
     }
 }

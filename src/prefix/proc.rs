@@ -20,8 +20,7 @@ use super::env::{
 };
 use crate::config::Game;
 
-/// Options runtime supplémentaires réservées à l'exécutable principal du jeu
-/// (jamais appliquées aux trainers FLiNG ni à WeMod).
+/// Options runtime supplémentaires appliquées au lancement de l'exécutable du jeu.
 #[derive(Debug, Clone, Default)]
 pub struct LaunchExtras {
     pub use_mangohud: bool,
@@ -48,22 +47,6 @@ fn spawn_and_reap(mut cmd: Command, ctx: &'static str) -> Result<u32> {
         let _ = child.wait();
     });
     Ok(pid)
-}
-
-/// Lance un exécutable (trainer, WeMod ou jeu par défaut) dans `prefix_dir`.
-pub fn run_prefixed(
-    prefix_dir: &Path,
-    exe: &Path,
-    proton_choice: Option<&Path>,
-    args: &[String],
-) -> Result<u32> {
-    run_prefixed_with_extras(
-        prefix_dir,
-        exe,
-        proton_choice,
-        args,
-        &LaunchExtras::default(),
-    )
 }
 
 /// Lance un exécutable dans `prefix_dir` avec support optionnel de `umu-run`,
@@ -284,13 +267,27 @@ fn pid_maps_dir(pid: u32, dir: &str) -> bool {
     })
 }
 
-pub fn game_process_running(prefix_dir: &Path, exe: &Path) -> bool {
+fn pid_maps_exe(pid: u32, exe_name: &str) -> bool {
+    let Ok(b) = std::fs::read(format!("/proc/{pid}/maps")) else {
+        return false;
+    };
+    let s = String::from_utf8_lossy(&b).to_lowercase();
+    s.lines().any(|l| {
+        l.split_whitespace()
+            .last()
+            .is_some_and(|path| path.ends_with(exe_name))
+    })
+}
+
+/// Retourne le PID Linux réel du processus Wine/Proton exécutant `exe` dans `prefix_dir`
+/// (privilégie le processus qui mappe directement le `.exe` cible plutôt qu'un wrapper).
+pub fn find_game_pid(prefix_dir: &Path, exe: &Path) -> Option<u32> {
     let exe_name = exe
         .file_name()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if exe_name.is_empty() {
-        return false;
+        return None;
     }
     let dir_unix = exe
         .parent()
@@ -300,9 +297,9 @@ pub fn game_process_running(prefix_dir: &Path, exe: &Path) -> bool {
         format!("z:{}\\", unix.trim_end_matches('\\')).to_lowercase()
     });
     let me = std::process::id();
-    let Ok(rd) = std::fs::read_dir("/proc") else {
-        return false;
-    };
+    let rd = std::fs::read_dir("/proc").ok()?;
+    let mut fallback: Option<u32> = None;
+
     for e in rd.flatten() {
         let pid_s = e.file_name().to_string_lossy().into_owned();
         if !pid_s.bytes().all(|b| b.is_ascii_digit()) {
@@ -311,34 +308,45 @@ pub fn game_process_running(prefix_dir: &Path, exe: &Path) -> bool {
         let Ok(pid) = pid_s.parse::<u32>() else {
             continue;
         };
-        if pid == me {
+        if pid == me || !proc_matches_prefix(pid, prefix_dir) {
             continue;
         }
         let comm = std::fs::read_to_string(e.path().join("comm"))
             .unwrap_or_default()
             .trim()
             .to_lowercase();
+        if pid_maps_exe(pid, &exe_name) {
+            return Some(pid);
+        }
         let comm_match = !comm.is_empty()
             && (comm == exe_name || (comm.len() >= 15 && exe_name.starts_with(&comm)));
+        if comm_match {
+            return Some(pid);
+        }
         let c = proc_cmdline(pid);
-        let cmd_match = !comm_match && !c.is_empty() && c.contains(&exe_name);
+        let is_wrapper = comm == "python3" || comm == "steam.exe" || comm.starts_with("pressure-");
+        let cmd_match = !c.is_empty() && c.contains(&exe_name);
         let dir_match = exe_dir_key
             .as_ref()
             .is_some_and(|k| !c.is_empty() && c.contains(k.as_str()));
-        if comm_match || cmd_match || dir_match {
-            if proc_matches_prefix(pid, prefix_dir) {
-                return true;
-            }
+        if (cmd_match || dir_match) && !is_wrapper {
+            fallback = Some(pid);
             continue;
         }
         if let Some(ref dir) = dir_unix
-            && proc_matches_prefix(pid, prefix_dir)
             && pid_maps_dir(pid, dir)
         {
-            return true;
+            return Some(pid);
+        }
+        if (cmd_match || dir_match) && fallback.is_none() {
+            fallback = Some(pid);
         }
     }
-    false
+    fallback
+}
+
+pub fn game_process_running(prefix_dir: &Path, exe: &Path) -> bool {
+    find_game_pid(prefix_dir, exe).is_some()
 }
 
 pub fn stop_in_prefix(prefix_dir: &Path, needle: Option<&str>) {

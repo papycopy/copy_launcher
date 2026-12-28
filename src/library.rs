@@ -91,7 +91,7 @@ fn is_steam_junk(name: &str) -> bool {
 
 /// Jeu Steam installé en version Linux native (sans exécutable Windows `.exe`),
 /// affiché à titre informatif dans la recherche afin d'expliquer pourquoi il
-/// faut activer Proton dans Steam pour utiliser des trainers Windows.
+/// faut activer Proton dans Steam si l'on souhaite utiliser la version Windows.
 #[derive(Debug, Clone)]
 pub struct NativeLinuxSteamGame {
     pub name: String,

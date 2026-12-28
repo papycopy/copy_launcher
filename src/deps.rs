@@ -355,8 +355,8 @@ pub fn check_all() -> DepReport {
             have("gamemoderun"),
         ),
         (
-            "7z / unrar (archives trainers .7z/.rar)".into(),
-            have("7z") || have("unrar"),
+            "7z / bsdtar (archives de modules open-source)".into(),
+            have("7z") || have("bsdtar"),
         ),
     ];
 
@@ -380,7 +380,7 @@ pub fn check_all() -> DepReport {
     }
 }
 
-/// Paquets RUNTIME manquants pour jouer et télécharger des trainers/métadonnées.
+/// Paquets RUNTIME manquants pour exécuter les jeux et récupérer les métadonnées.
 pub fn missing_packages(d: &Distro) -> Vec<String> {
     let pm = d.effective_package_manager();
     runtime_packages(&pm)

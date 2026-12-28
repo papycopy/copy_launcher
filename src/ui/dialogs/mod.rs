@@ -2,12 +2,12 @@
 // ui/dialogs/mod.rs — composants partagés et dialogues spécialisés GTK4
 // ============================================================================
 
+mod cheats;
 mod deps_data;
 mod edit;
 mod launch_opts;
 mod search;
 mod sync;
-mod trainer;
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -17,12 +17,12 @@ use std::time::Duration;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, FileFilter, Label, Orientation, ProgressBar, Spinner, Window};
 
+pub use cheats::open_cheats_window;
 pub use deps_data::{open_data_window, open_deps_window, open_log_window};
 pub use edit::{open_edit_game_window, open_remove_game_dialog};
 pub use launch_opts::open_launch_options_window;
 pub use search::open_search_window;
 pub use sync::{open_sync_conflict_dialog, open_sync_window};
-pub use trainer::open_trainer_search_window;
 
 pub fn copy_to_clipboard(text: &str) -> bool {
     if let Some(display) = gtk4::gdk::Display::default() {

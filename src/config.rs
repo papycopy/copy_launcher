@@ -13,13 +13,20 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Dossier de données par défaut : dossier caché du dossier personnel.
 pub const DEFAULT_DIR_NAME: &str = ".copy_launcher";
 
-/// Racine du programme : où vivent `prefixes/`, `trainers/`, `wemod/`, `metadata/` et `games.json`.
+/// Racine du programme : où vivent `prefixes/`, `cheats/`, `metadata/`, `backups/` et `games.json`.
 #[derive(Debug, Clone)]
 pub struct AppRoot(pub PathBuf);
 
 impl AppRoot {
     pub fn prefixes(&self) -> PathBuf {
         self.0.join("prefixes")
+    }
+    pub fn cheats_dir(&self) -> PathBuf {
+        self.0.join("cheats")
+    }
+    pub fn game_cheats_dir(&self, exe: &Path) -> PathBuf {
+        let name = self.resolve_game_key(exe);
+        self.cheats_dir().join(name)
     }
     pub fn games_file(&self) -> PathBuf {
         self.0.join("games.json")
@@ -45,8 +52,7 @@ impl AppRoot {
     pub fn resolve_game_key(&self, exe: &Path) -> String {
         let legacy = slug(&exe.file_stem().unwrap_or_default().to_string_lossy());
         if !legacy.is_empty()
-            && (self.prefixes().join(&legacy).exists()
-                || self.0.join("trainers").join(&legacy).exists())
+            && (self.prefixes().join(&legacy).exists() || self.cheats_dir().join(&legacy).exists())
         {
             let candidate = game_key(exe);
             if candidate != legacy && !self.prefixes().join(&candidate).exists() {
@@ -61,7 +67,7 @@ impl AppRoot {
         dir_size_no_follow(&self.game_prefix(exe))
     }
 
-    /// Supprime les données sur disque propres à un seul jeu (préfixe, trainers, log, métadonnées)
+    /// Supprime les données sur disque propres à un seul jeu (préfixe, cheats, log, métadonnées)
     /// lorsque l'utilisateur choisit un retrait complet avec libération d'espace disque.
     pub fn remove_single_game_artifacts(&self, exe: &Path) -> Result<Vec<String>> {
         let key = self.resolve_game_key(exe);
@@ -70,7 +76,7 @@ impl AppRoot {
         }
         let targets = [
             (self.prefixes().join(&key), "préfixe"),
-            (self.0.join("trainers").join(&key), "trainers"),
+            (self.cheats_dir().join(&key), "cheats"),
             (self.logs_dir().join(format!("{key}.log")), "log"),
             (
                 self.0.join("metadata").join(format!("{key}.json")),
@@ -140,9 +146,9 @@ impl AppRoot {
                 "préfixe",
             ),
             (
-                self.0.join("trainers").join(&old_name),
-                self.0.join("trainers").join(&new_name),
-                "trainers",
+                self.cheats_dir().join(&old_name),
+                self.cheats_dir().join(&new_name),
+                "cheats",
             ),
             (
                 self.logs_dir().join(format!("{old_name}.log")),
@@ -189,8 +195,7 @@ impl AppRoot {
     pub fn ensure_dirs(&self) -> Result<()> {
         std::fs::create_dir_all(self.0.join("prefixes"))
             .context("création du dossier prefixes/")?;
-        std::fs::create_dir_all(self.0.join("trainers"))
-            .context("création du dossier trainers/")?;
+        std::fs::create_dir_all(self.0.join("cheats")).context("création du dossier cheats/")?;
         Ok(())
     }
 }
@@ -336,7 +341,7 @@ pub fn game_key(exe: &Path) -> String {
     stem
 }
 
-fn atomic_write(path: &Path, content: &str) -> Result<()> {
+pub fn atomic_write(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("création de {}", parent.display()))?;
@@ -434,6 +439,32 @@ impl SortOrder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Main,
+    Testing,
+}
+
+impl Default for UpdateChannel {
+    fn default() -> Self {
+        if VERSION.contains("-testing") {
+            UpdateChannel::Testing
+        } else {
+            UpdateChannel::Main
+        }
+    }
+}
+
+impl UpdateChannel {
+    pub fn label(self) -> &'static str {
+        match self {
+            UpdateChannel::Main => "Main (Stable)",
+            UpdateChannel::Testing => "Testing (Pré-versions)",
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,7 +476,7 @@ struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sort_order: Option<SortOrder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    dismiss_wemod_banner: Option<bool>,
+    update_channel: Option<UpdateChannel>,
 }
 
 pub fn load_view_mode() -> ViewMode {
@@ -478,13 +509,13 @@ pub fn save_sort_order(order: SortOrder) {
     let _ = save_settings(&s);
 }
 
-pub fn load_wemod_banner_dismissed() -> bool {
-    load_settings().dismiss_wemod_banner.unwrap_or(false)
+pub fn load_update_channel() -> UpdateChannel {
+    load_settings().update_channel.unwrap_or_default()
 }
 
-pub fn save_wemod_banner_dismissed(dismissed: bool) {
+pub fn save_update_channel(channel: UpdateChannel) {
     let mut s = load_settings();
-    s.dismiss_wemod_banner = Some(dismissed);
+    s.update_channel = Some(channel);
     let _ = save_settings(&s);
 }
 
@@ -532,7 +563,7 @@ pub fn clear_preference() -> Result<()> {
     if s.view_mode.is_none()
         && s.grid_scale.is_none()
         && s.sort_order.is_none()
-        && s.dismiss_wemod_banner.is_none()
+        && s.update_channel.is_none()
     {
         if let Some(p) = settings_path()
             && p.exists()
@@ -587,11 +618,10 @@ impl AppRoot {
     }
 
     pub fn purge_data(&self) -> Result<Vec<String>> {
-        const DATA_ENTRIES: [&str; 7] = [
+        const DATA_ENTRIES: [&str; 6] = [
             "games.json",
             "prefixes",
-            "trainers",
-            "wemod",
+            "cheats",
             "logs",
             "metadata",
             "backups",
@@ -750,6 +780,12 @@ pub struct Game {
     /// Variables d'environnement additionnelles (`PROTON_ENABLE_WAYLAND=1 DXVK_HUD=fps`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub env_vars: String,
+    /// Identifiants des cheats open-source (.CT / .json) activés pour ce jeu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_cheats: Vec<String>,
+    /// Active le débloqueur open-source du moteur (UE4SS pour Unreal / BepInEx pour Unity).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub use_engine_unlocker: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -923,13 +959,13 @@ mod tests {
     }
 
     #[test]
-    fn rename_game_data_moves_prefix_trainers_log() {
+    fn rename_game_data_moves_prefix_cheats_log() {
         let root = temp_root("move");
         std::fs::create_dir_all(root.prefixes().join("Control")).unwrap();
-        std::fs::create_dir_all(root.0.join("trainers").join("Control")).unwrap();
+        std::fs::create_dir_all(root.cheats_dir().join("Control")).unwrap();
         std::fs::create_dir_all(root.logs_dir()).unwrap();
         std::fs::write(root.prefixes().join("Control").join("marker.txt"), b"save").unwrap();
-        std::fs::write(root.0.join("trainers").join("Control").join("t.exe"), b"t").unwrap();
+        std::fs::write(root.cheats_dir().join("Control").join("c.json"), b"{}").unwrap();
         std::fs::write(root.logs_dir().join("Control.log"), b"log").unwrap();
 
         let done = root.rename_game_data(
@@ -938,7 +974,7 @@ mod tests {
         );
         assert_eq!(done.len(), 3, "{done:?}");
         assert!(root.prefixes().join("Control_DX11/marker.txt").is_file());
-        assert!(root.0.join("trainers/Control_DX11/t.exe").is_file());
+        assert!(root.cheats_dir().join("Control_DX11/c.json").is_file());
         assert!(root.logs_dir().join("Control_DX11.log").is_file());
         let _ = std::fs::remove_dir_all(&root.0);
     }

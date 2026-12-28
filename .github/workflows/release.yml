@@ -128,8 +128,7 @@ jobs:
           PORTABLE_DIR="${STAGE_DIR}/cl_dist_${VERSION}"
           mkdir -p "${PORTABLE_DIR}/bin" \
                    "${PORTABLE_DIR}/prefixes" \
-                   "${PORTABLE_DIR}/trainers" \
-                   "${PORTABLE_DIR}/wemod" \
+                   "${PORTABLE_DIR}/cheats" \
                    "${PORTABLE_DIR}/metadata"
           install -m 0755 target/release/copy_launcher "${PORTABLE_DIR}/bin/copy_launcher"
           printf '{"games": []}\n' > "${PORTABLE_DIR}/games.json"
@@ -140,9 +139,8 @@ jobs:
             bin/copy_launcher      binaire unique (GTK4 compilé, x86_64)
             games.json             liste persistée des jeux ajoutés
             prefixes/              un préfixe Proton/Wine indépendant par jeu
-            trainers/              trainers FLiNG téléchargés automatiquement
+            cheats/                tables .CT/.json & modules open-source (UE4SS/BepInEx)
             metadata/              jaquettes 2:3, bannières et fiches françaises en cache
-            wemod/                 installation de WeMod/Wand à la demande
             logs/                  un journal de lancement par jeu
 
           Utilisation :
@@ -151,9 +149,10 @@ jobs:
             ./bin/copy_launcher --check-deps          vérifie les dépendances système
             ./bin/copy_launcher --install-deps        installe les dépendances runtime manquantes
             ./bin/copy_launcher --scan                liste les jeux Steam/Heroic/Lutris/Bottles/Faugus
+            ./bin/copy_launcher --cheats-check <exe>  vérifie la compatibilité cheats open-source
             ./bin/copy_launcher --data-root           affiche le dossier de données courant
             ./bin/copy_launcher --move-data-root <d>  déplace les données vers un autre dossier
-            ./bin/copy_launcher --check-update        vérifie s'il existe une nouvelle version
+            ./bin/copy_launcher --check-update        vérifie les versions Main et Testing
           EOF
           python3 -c '
           import pathlib

@@ -2,35 +2,28 @@
 
 Lanceur graphique moderne de jeux Windows (`.exe`) pour Linux, écrit en **Rust + GTK4 (`gtk-rs`)**, avec **un préfixe Proton/Wine totalement isolé par jeu**.
 
-![Aperçu Copy Launcher 1.2.0](Capture.png)
+![Aperçu Copy Launcher](Capture.png)
 
-## Nouveautés majeures (v1.2.0)
+## Nouveautés majeures (v1.3.0-testing.1)
 
+- **Switch de canal `Main | Testing` & comparateur de versions interactif** :
+  - sélecteur direct **`Main ↔ Testing`** dans la barre supérieure ouvrant une popup comparative côte à côte (*Version installée* vs *Canal Main Stable* vs *Canal Testing Pré-version*) ;
+  - vérification GitHub Releases en direct avec barre de progression, notes de version, vérification cryptographique **SHA-256 obligatoire** (`SHA256SUMS`), installation en 1 clic (`pacman -U`, `apt`, `dnf`/`zypper --oldpackage`, `eopkg`, archive portable ou binaire autonome) et bascule bidirectionnelle (`Main → Testing` comme `Testing → Main`).
+- **Moteur de Cheats & Modificateurs 100 % Open-Source Natif Linux** (remplaçant intégralement les solutions propriétaires) :
+  - pastille **`🎮 Cheats dispo`** (et **`🎮 N actif`**) automatique sur les jeux compatibles en modes Grille et Liste, avec garde de sécurité anti-cheat (désactivation automatique si `EasyAntiCheat`, `BattlEye`, etc. sont détectés) ;
+  - **activation avant le lancement OU en direct pendant la partie** via le bouton `🎮` ou `⚙ Options → 🎮 Cheats & Modificateurs…` (ainsi que dans `🎛 Options & Environnement`) ;
+  - **débloqueurs moteur open-source en 1 clic** : **RE-UE4SS** (MIT — console développeur & mods Lua Unreal Engine 4/5) et **BepInEx** (LGPL — plugins Unity Mono & IL2CPP) avec retrait propre suivi par manifeste ;
+  - **chargeur pur-Rust de tables `.CT` (Cheat Engine XML) & `.json`**, recherche directe dans les dépôts communautaires GitHub ouverts et **scanner mémoire temps réel `/proc/<pid>/mem`** (*1er Scan*, *Affiner*, *Écrire*, *+ Figer en cheat*, restauration automatique des patchs AOB à la désactivation).
 - **Double affichage Galerie 2:3 (`⊞ Grille`) & Vue Liste (`☰ Liste`)** :
-  - affiches verticales haute définition `600×900` avec **fond ambiant flouté** automatique (zéro bande noire sur les bannières horizontales `16:9` / GOG) et cache mémoire `gdk::Texture` ;
-  - 3 densités de cartes (`Compact`, `Normal`, `Grand`), centrage symétrique, badges distincts **`🎯 FLiNG`** vs bouton bleu **`W` (WeMod)**, et vue Liste responsive sans troncature prématurée ;
-  - filtre de recherche instantané (`Ctrl+F`), **épinglage en favoris (`★`)** et **6 modes de tri** (*Ajout*, *A → Z*, *Récents*, *Temps de jeu*, *En cours*, *Metacritic*).
-- **Métadonnées & jaquettes automatiques en français (Steam + GOG + cache local 0 ms)** :
-  - pré-chargement instantané hors-ligne depuis `Steam/appcache/librarycache/<appid>/` (y compris les sous-dossiers hashés Steam 2025+) ;
-  - enrichissement complet via **Steam Store API (`l=french`)** et repli automatique **GOG Catalog API (`fr-FR`)** (affiche `2:3` + bannière horizontale, résumé, genres, studio, date de sortie, Metacritic, fiche détaillée `ℹ Infos`).
-- **Détection étendue des bibliothèques Linux** :
-  - scan automatique de **Steam** (natif, `.deb` Debian, Flatpak, Snap, disques externes `libraryfolders.vdf`), **Heroic Games Launcher**, **Lutris** (YAML natif + Flatpak), **Bottles** (`bottle.yml` natif + Flatpak) et **Faugus Launcher** ;
-  - filtrage renforcé des exécutables parasites (EasyAntiCheat, BattlEye, CrashPad, stubs `*_protected.exe`) et pédagogie dédiée pour les jeux Steam téléchargés en binaire Linux ELF natif.
-- **Écosystème gaming Linux intégré par jeu (`⚙ Options → 🎛 Options de lancement`)** :
-  - support optionnel d'**`umu-run`** (exécution Proton dans le conteneur unifié *Steam Linux Runtime* hors Steam), **`gamemoderun`** (Feral GameMode) et **`MangoHud`** (`MANGOHUD=1`) activables individuellement par jeu ;
-  - arguments CLI personnalisés et variables d'environnement `CLE=VALEUR` par jeu (ex. `PROTON_ENABLE_NVAPI=1 DXVK_ASYNC=1`) ;
-  - suivi automatique du **temps de jeu cumulé**, de la date de dernière session (via un observateur détaché survivant à la fermeture de la fenêtre), de la **taille disque réelle du préfixe** et bouton de **réinitialisation propre du préfixe** avec sauvegarde préalable de la progression.
-- **Synchronisation des sauvegardes protégée contre l'écrasement** :
-  - comparaison automatique des horodatages (`mtime`) avant un `pull` depuis Steam : si les sauvegardes locales de Copy Launcher sont plus récentes, une alerte interactive propose de conserver la progression locale, d'importer Steam ou de lancer sans synchro ;
-  - snapshot automatique de secours dans `<root>/backups/<clé>/pre_sync/` avant tout remplacement.
-- **Mise à jour interactive GTK4 & sécurité renforcée** :
-  - vérification cryptographique **SHA-256 obligatoire** (`SHA256SUMS`) avant toute élévation Polkit (`pkexec`) ou remplacement atomique du binaire, et validation **SHA-1** des paquets WeMod (`.nupkg`) ;
-  - extraction confinée anti-*Zip-Slip* (rejet des liens symboliques) pour les archives de trainers FLiNG ;
-  - prise en charge native d'**Arch Linux / CachyOS** (`.pkg.tar.xz` via `pacman -U`), **Debian / Ubuntu** (`.deb`), **Fedora / openSUSE** (`.rpm`), **Solus** (`.eopkg`), de l'archive portable et du binaire autonome.
+  - affiches verticales `600×900` avec **fond ambiant flouté** automatique, cache mémoire `gdk::Texture`, 3 densités (`S`, `M`, `L`), recherche instantanée `Ctrl+F`, favoris `★` et 6 modes de tri ;
+  - métadonnées et jaquettes françaises via **Steam Store API (`l=french`)** + **GOG Catalog API (`fr-FR`)** + amorçage local 0 ms depuis `Steam/appcache/librarycache/`.
+- **Détection multi-lanceurs & écosystème Gaming Linux** :
+  - scan asynchrone de **Steam**, **Heroic**, **Lutris**, **Bottles** et **Faugus** ;
+  - intégration par jeu d'**`umu-run`**, **`gamemoderun`**, **`MangoHud`**, arguments CLI, variables `CLE=VALEUR` et synchronisation bidirectionnelle protégée des sauvegardes avec Steam.
 
 ## Dossier de données
 
-Contient `games.json`, `prefixes/`, `trainers/`, `metadata/`, `backups/`, `wemod/` et `logs/` (ainsi que `bin/` et `LISEZMO.txt` dans la distribution portable).
+Contient `games.json`, `prefixes/`, `cheats/`, `metadata/`, `backups/` et `logs/` (ainsi que `bin/` et `LISEZMO.txt` dans la distribution portable).
 
 Ordre de détection au lancement :
 
@@ -39,38 +32,39 @@ Ordre de détection au lancement :
 3. dossier du programme ou son parent s'il contient `games.json` ou `prefixes/` (distribution portable `cl_dist_<version>/`) ;
 4. `~/.copy_launcher` (défaut) — ou l'ancien emplacement `~/.local/share/copy_launcher` s'il contient déjà des données.
 
-> **Note :** Les commandes CLI en lecture seule (`--help`, `--version`, `--scan`, `--check-deps`, `--data-root`, `--check-update`) n'écrivent rien sur le disque et ne créent pas `~/.copy_launcher` tant qu'aucune session graphique ou aucun lancement de jeu n'a démarré.
-
-La **session WeMod** (connexion au compte) reste partagée entre tous les jeux et tous les dossiers de données dans `~/.config/copy_launcher/wemod_login`.
+> **Note :** Les commandes CLI en lecture seule (`--help`, `--version`, `--scan`, `--check-deps`, `--cheats-check`, `--data-root`, `--check-update`) n'écrivent rien sur le disque et ne créent pas `~/.copy_launcher` tant qu'aucune session graphique ou aucun lancement de jeu n'a démarré.
 
 ## Installation
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
 
 ```sh
+# Canal Stable (Main — v1.2.0) :
 curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher-1.2.0-1-x86_64.pkg.tar.xz
 sudo pacman -U ./copy_launcher-1.2.0-1-x86_64.pkg.tar.xz
-```
 
-Un fichier `packaging/arch/PKGBUILD` est également fourni dans le dépôt pour compiler et installer localement via `makepkg -si`.
+# Canal Pré-version (Testing — v1.3.0-testing.1) :
+curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.3.0-testing.1/copy_launcher-1.3.0-testing.1-1-x86_64.pkg.tar.xz
+sudo pacman -U ./copy_launcher-1.3.0-testing.1-1-x86_64.pkg.tar.xz
+```
 
 ### Debian / Ubuntu / Linux Mint / Zorin OS
 
 ```sh
-curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher_1.2.0-1_amd64.deb
-sudo apt install ./copy_launcher_1.2.0-1_amd64.deb
+curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.3.0-testing.1/copy_launcher_1.3.0-testing.1-1_amd64.deb
+sudo apt install ./copy_launcher_1.3.0-testing.1-1_amd64.deb
 ```
 
 ### Fedora / RHEL / openSUSE / Bazzite
 
 ```sh
-sudo dnf -y install https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher-1.2.0-1.x86_64.rpm
+sudo dnf -y install https://github.com/papycopy/copy_launcher/releases/download/v1.3.0-testing.1/copy_launcher-1.3.0-testing.1-1.x86_64.rpm
 ```
 
 ### Solus
 
 ```sh
-sudo eopkg -y install https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher-1.2.0-1-1-x86_64.eopkg
+sudo eopkg -y install https://github.com/papycopy/copy_launcher/releases/download/v1.3.0-testing.1/copy_launcher-1.3.0-testing.1-1-1-x86_64.eopkg
 ```
 
 Dépendances runtime : GTK4 (`gtk4` sur Arch/Fedora, `libgtk-4-1` sur Debian/Ubuntu, `libgtk-4` sur Solus), `curl` et `unzip`.
@@ -78,23 +72,23 @@ Dépendances runtime : GTK4 (`gtk4` sur Arch/Fedora, `libgtk-4-1` sur Debian/Ubu
 ## Utilisation en ligne de commande
 
 ```sh
-copy_launcher                         # ouvre l'interface GTK4 (ou remet la fenêtre existante au premier plan)
-copy_launcher <jeu.exe>               # lance directement un jeu avec son préfixe dédié
-copy_launcher --version               # affiche la version actuelle (1.2.0)
-copy_launcher --check-deps            # vérifie les dépendances runtime et outils gaming (Proton, UMU, MangoHud…)
-copy_launcher --install-deps          # installe uniquement les dépendances runtime manquantes
-copy_launcher --scan                  # liste les jeux détectés (Steam/Heroic/Lutris/Bottles/Faugus)
-copy_launcher --sync-check <jeu.exe>  # diagnostique les dossiers de sauvegardes Steam ↔ lanceur
-copy_launcher --find-trainer <titre>  # recherche les trainers FLiNG correspondants
-copy_launcher --data-root             # affiche le dossier de données actif
-copy_launcher --move-data-root <dir>  # déplace les données vers un autre dossier
-copy_launcher --check-update          # vérifie la disponibilité d'une mise à jour sur GitHub
+copy_launcher                          # ouvre l'interface GTK4
+copy_launcher <jeu.exe>                # lance directement un jeu avec son préfixe dédié
+copy_launcher --version                # affiche la version actuelle
+copy_launcher --check-deps             # vérifie les dépendances runtime et outils gaming
+copy_launcher --install-deps           # installe uniquement les dépendances runtime manquantes
+copy_launcher --scan                   # liste les jeux détectés (Steam/Heroic/Lutris/Bottles/Faugus)
+copy_launcher --sync-check <jeu.exe>   # diagnostique les dossiers de sauvegardes Steam ↔ lanceur
+copy_launcher --cheats-check <jeu.exe> # diagnostique le moteur 3D & la compatibilité cheats open-source
+copy_launcher --data-root              # affiche le dossier de données et le canal actifs
+copy_launcher --move-data-root <dir>   # déplace les données vers un autre dossier
+copy_launcher --check-update           # compare la version installée aux canaux Main et Testing sur GitHub
 copy_launcher --help
 ```
 
 ## Compilation et génération des paquets
 
-Prérequis de compilation : toolchain **Rust `stable` >= 1.89** (`edition = "2024"`), `pkg-config` et en-têtes **GTK4 >= 4.10** (`gtk4` sur Arch/CachyOS, `libgtk-4-dev` sur Debian/Ubuntu, `gtk4-devel` sur Fedora, `libgtk-4-devel` sur Solus).
+Prérequis de compilation : toolchain **Rust `stable` >= 1.89** (`edition = "2024"`), `pkg-config` et en-têtes **GTK4 >= 4.10**.
 
 ```sh
 cargo test --locked
@@ -102,8 +96,6 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo build --release --locked
 python3 build_pkg.py    # génère dist/*.deb, dist/*.eopkg, dist/*.rpm et dist/*.pkg.tar.xz
 ```
-
-`build_pkg.py` fonctionne en **Python 3 pur** (zéro dépendance externe : ni `dpkg-deb`, ni `rpmbuild`, ni `makepkg` requis pour générer les 4 formats système).
 
 ## Licence
 

@@ -39,12 +39,55 @@ pub fn open_launch_options_window(ctx: &UiCtx, game: &Game) {
     content.append(&args_entry);
 
     let args_hint = Label::new(Some(
-        "Exemples : « -windowed », « -skipintro », « -dx12 ». Pris en compte par Lancer, WeMod et le CLI.",
+        "Exemples : « -windowed », « -skipintro », « -dx12 ». Pris en compte par l'interface et le CLI.",
     ));
     args_hint.set_wrap(true);
     args_hint.set_xalign(0.0);
     args_hint.add_css_class("dim-label");
     content.append(&args_hint);
+
+    content.append(&Separator::new(Orientation::Horizontal));
+
+    let cheats_sum = crate::cheats::summarize_game_cheats(&ctx.root, game);
+    let cheats_row = GtkBox::new(Orientation::Horizontal, 10);
+    cheats_row.add_css_class("deps-card");
+    let cheats_txt = GtkBox::new(Orientation::Vertical, 2);
+    cheats_txt.set_hexpand(true);
+    let ch_head = Label::new(Some("🎮 Cheats & Modificateurs Open-Source"));
+    ch_head.set_xalign(0.0);
+    ch_head.add_css_class("heading");
+    let ch_sub = Label::new(Some(&if let Some(ac) = cheats_sum.anticheat {
+        format!("Anti-cheat détecté ({ac}) — modificateurs désactivés par sécurité")
+    } else if cheats_sum.active_count > 0 {
+        format!(
+            "{} cheat(s) actif(s) • Moteur : {} (modifiable avant ou pendant le jeu)",
+            cheats_sum.active_count,
+            cheats_sum.engine.label()
+        )
+    } else {
+        format!(
+            "Moteur : {} • Tables .CT/.json, débloqueur moteur & scanner mémoire temps réel",
+            cheats_sum.engine.label()
+        )
+    }));
+    ch_sub.set_xalign(0.0);
+    ch_sub.set_wrap(true);
+    ch_sub.add_css_class("dim-label");
+    cheats_txt.append(&ch_head);
+    cheats_txt.append(&ch_sub);
+
+    let open_ch_btn = Button::with_label("🎮 Configurer les cheats…");
+    open_ch_btn.set_valign(Align::Center);
+    open_ch_btn.connect_clicked({
+        let c = ctx.clone();
+        let g = game.clone();
+        move |_| {
+            let _ = super::open_cheats_window(&c, &g);
+        }
+    });
+    cheats_row.append(&cheats_txt);
+    cheats_row.append(&open_ch_btn);
+    content.append(&cheats_row);
 
     content.append(&Separator::new(Orientation::Horizontal));
 

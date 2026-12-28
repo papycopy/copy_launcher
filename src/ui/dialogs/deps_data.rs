@@ -1,5 +1,5 @@
 // ============================================================================
-// ui/dialogs/deps_data.rs — fenêtres « Dépendances & WeMod », « Dossier de
+// ui/dialogs/deps_data.rs — fenêtres « Dépendances système », « Dossier de
 //   données » (relocalisation + purge double confirmation) et « Journal (Log) ».
 // ============================================================================
 
@@ -17,14 +17,8 @@ use gtk4::{
 use super::{BusyWin, copy_to_clipboard};
 use crate::config::{self, AppRoot, Game};
 use crate::ui::tex_cache::{invalidate_proton_cache, invalidate_textures};
-use crate::ui::wemod_ui;
 
-pub fn open_deps_window(
-    parent: &ApplicationWindow,
-    root: &AppRoot,
-    status: &Label,
-    on_changed: Rc<dyn Fn()>,
-) {
+pub fn open_deps_window(parent: &ApplicationWindow, status: &Label) {
     let report = crate::deps::check_all();
     let missing = report
         .distro
@@ -37,7 +31,7 @@ pub fn open_deps_window(
     }
 
     let win = Window::new();
-    win.set_title(Some("Dépendances & WeMod"));
+    win.set_title(Some("Dépendances & Écosystème Gaming Linux"));
     win.set_transient_for(Some(parent));
     win.set_modal(true);
     win.set_default_size(640, -1);
@@ -47,14 +41,6 @@ pub fn open_deps_window(
     content.set_margin_end(20);
     content.set_margin_top(18);
     content.set_margin_bottom(18);
-
-    let wemod_hdr = Label::new(Some("WeMod / Wand (trainers interactifs)"));
-    wemod_hdr.set_xalign(0.0);
-    wemod_hdr.add_css_class("title-4");
-    content.append(&wemod_hdr);
-
-    let wemod_card = wemod_ui::build_deps_wemod_section(&win, root, status, on_changed);
-    content.append(&wemod_card);
 
     let sys_hdr = Label::new(Some("Paquets système & Écosystème Gaming Linux"));
     sys_hdr.set_xalign(0.0);
@@ -81,7 +67,7 @@ pub fn open_deps_window(
     pkgs_lbl.set_wrap(true);
     pkgs_lbl.set_selectable(true);
     if missing.is_empty() {
-        pkgs_lbl.add_css_class("wemod-ok-title");
+        pkgs_lbl.add_css_class("deps-ok-title");
     }
     sys_card.append(&pkgs_lbl);
     content.append(&sys_card);
@@ -364,8 +350,8 @@ pub fn open_data_window(parent: &ApplicationWindow, root: &AppRoot, status: &Lab
 fn purge_data_entries() -> &'static str {
     "• la liste des jeux (games.json)\n\
      • les préfixes Proton/Wine de chaque jeu (prefixes/)\n\
-     • les trainers FLiNG (trainers/) et jaquettes (metadata/)\n\
-     • WeMod installé (wemod/), sauvegardes de secours (backups/) et logs (logs/)"
+     • les tables de cheats open-source (cheats/) et jaquettes (metadata/)\n\
+     • les sauvegardes de secours (backups/) et journaux (logs/)"
 }
 
 fn open_purge_confirm1(

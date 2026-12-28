@@ -17,7 +17,7 @@ use crate::ui::tex_cache::invalidate_textures;
 
 pub fn open_remove_game_dialog(ctx: &UiCtx, game: &Game) {
     let pfx_bytes = ctx.root.prefix_size_bytes(&game.exe);
-    let has_trainers = !crate::trainer::list_trainers(&ctx.root, &game.exe).is_empty();
+    let has_cheats = !crate::cheats::load_all_local_entries(&ctx.root, &game.exe).is_empty();
 
     let dlg = Window::new();
     dlg.set_title(Some(&format!("Retirer — {}", game.name)));
@@ -49,11 +49,11 @@ pub fn open_remove_game_dialog(ctx: &UiCtx, game: &Game) {
 
     let disk_label = if pfx_bytes > 0 {
         format!(
-            "Supprimer aussi le préfixe Proton isolé ({}) et les trainers/logs associés",
+            "Supprimer aussi le préfixe Proton isolé ({}) et les cheats/logs associés",
             config::format_bytes_fr(pfx_bytes)
         )
-    } else if has_trainers {
-        "Supprimer aussi les trainers FLiNG, jaquettes et logs associés".to_string()
+    } else if has_cheats {
+        "Supprimer aussi les tables de cheats, jaquettes et logs associés".to_string()
     } else {
         "Supprimer aussi le cache de jaquette et les journaux associés".to_string()
     };
@@ -79,13 +79,11 @@ pub fn open_remove_game_dialog(ctx: &UiCtx, game: &Game) {
             let wipe_disk = purge_chk.is_active();
             let key = g0.exe.to_string_lossy().into_owned();
             let pfx = c.root.game_prefix(&g0.exe);
-            if let Some((gpid, tpid, _)) = c.running.borrow_mut().remove(&key) {
+            crate::cheats::stop_live_session(&g0.exe);
+            if let Some((gpid, _)) = c.running.borrow_mut().remove(&key) {
                 crate::prefix::stop_prefix(&pfx, g0.proton.as_deref().map(Path::new));
                 if gpid > 0 {
                     crate::prefix::stop(gpid);
-                }
-                if let Some(tp) = tpid {
-                    crate::prefix::stop(tp);
                 }
             }
             {
@@ -178,7 +176,7 @@ pub fn open_edit_game_window(ctx: &UiCtx, game: &Game) {
     });
 
     let info = Label::new(Some(
-        "Changer d'exécutable renomme automatiquement le préfixe, les trainers, les jaquettes et le log.",
+        "Changer d'exécutable renomme automatiquement le préfixe, les cheats, les jaquettes et le log.",
     ));
     info.set_wrap(true);
     info.set_xalign(0.0);
