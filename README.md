@@ -43,6 +43,8 @@ Ordre de détection au lancement :
 
 Les **données Impulse** (session Wand, réglages, tables et navigateur WebView2) restent partagées entre tous les jeux et tous les dossiers de données dans `~/.config/copy_launcher/impulse_data/` (reliées à chaque préfixe via `AppData/Roaming/wemod`, `AppData/Local/Wand` et `AppData/Local/Impulse`). Impulse remplace l'ancien WeMod/Wand, devenu payant : il lance les trainers Wand/WeMod et les tables Cheat Engine via `https://github.com/tweak-for-me/impulse`.
 
+> **Limitation connue (Impulse 0.16.0 sous Proton) :** le trainer s'attache et s'initialise bien dans le jeu, mais les options sont refusées par Impulse avec `trainer refused <option>: no verdict for <option> in 5s`, alors que le trainer confirme l'application 7 à 9 s plus tard (`set to 1 by client` → `set to 1 by trainer`). Cause : le délai de 5 s codé en dur dans Impulse (`COMMAND_WITHIN = Duration::from_secs(5)`, `crates/wand/src/tophat/session/mod.rs`) est plus court que le cycle de polling de trainerlib sous Wine. Non corrigeable côté Copy Launcher ; suivi upstream : [tweak-for-me/impulse#149](https://github.com/tweak-for-me/impulse/issues/149). En attendant, les tables Cheat Engine restent une alternative.
+
 ## Installation
 
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
