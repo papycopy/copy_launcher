@@ -1,6 +1,7 @@
 mod config;
 mod crypto;
 mod deps;
+mod impulse;
 mod library;
 mod metadata;
 mod prefix;
@@ -8,7 +9,6 @@ mod sync;
 mod trainer;
 mod ui;
 mod update;
-mod wemod;
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
@@ -22,9 +22,9 @@ fn main() -> Result<()> {
         return handle_cli(&arg1, &root);
     }
 
-    // 2. Session graphique : préparation des dossiers + migration unique WeMod
+    // 2. Session graphique : préparation des dossiers + migration unique Impulse
     root.ensure_dirs()?;
-    let _ = wemod::ensure_login_dir(&root);
+    let _ = impulse::ensure_shared_dirs(&root);
 
     // 3. L'unicité d'instance et la remise au premier plan sont gérées nativement
     //    par `gtk4::Application` (`fr.julien68.CopyLauncher`) sur le bus D-Bus.
@@ -177,17 +177,16 @@ Dossier de données par défaut : ~/.copy_launcher (modifiable via « 📁 Donn�
             );
         }
         "--watch-session" => {
-            // Sous-processus interne détaché garantissant l'enregistrement du temps de jeu,
-            // le sync_push vers Steam et la fermeture WeMod même si la fenêtre GTK est fermée.
+            // Sous-processus interne détaché garantissant l'enregistrement du temps de jeu
+            // et le sync_push vers Steam même si la fenêtre GTK est fermée.
             let exe = PathBuf::from(std::env::args().nth(2).unwrap_or_default());
             let wpid_wrap: u32 = std::env::args()
                 .nth(3)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
             let token = std::env::args().nth(4).unwrap_or_default();
-            let wemod_pid: Option<u32> = std::env::args().nth(5).and_then(|s| s.parse().ok());
             if !exe.as_os_str().is_empty() && !token.is_empty() {
-                prefix::run_session_watcher_blocking(root, &exe, wpid_wrap, &token, wemod_pid);
+                prefix::run_session_watcher_blocking(root, &exe, wpid_wrap, &token);
             }
         }
         other => {

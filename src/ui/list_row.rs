@@ -180,13 +180,13 @@ pub fn build_list_row(ctx: &UiCtx, game: &Game) -> GtkBox {
     }));
     launch_btn.set_visible(!is_running);
 
-    let wemod_btn = Button::with_label("W");
-    wemod_btn.add_css_class("btn-wemod-blue");
-    wemod_btn.set_valign(Align::Center);
-    wemod_btn.set_tooltip_text(Some(
-        "Lancer ce jeu avec WeMod / Wand dans son préfixe Proton dédié",
+    let impulse_btn = Button::with_label("I");
+    impulse_btn.add_css_class("btn-impulse-blue");
+    impulse_btn.set_valign(Align::Center);
+    impulse_btn.set_tooltip_text(Some(
+        "Lancer ce jeu avec Impulse (trainers Wand/WeMod) dans son préfixe Proton dédié",
     ));
-    wemod_btn.set_visible(!is_running);
+    impulse_btn.set_visible(!is_running);
 
     let stop_btn = Button::with_label("■ Arrêter");
     stop_btn.add_css_class("btn-stop-red");
@@ -218,10 +218,10 @@ pub fn build_list_row(ctx: &UiCtx, game: &Game) -> GtkBox {
         }
     });
 
-    wemod_btn.connect_clicked({
+    impulse_btn.connect_clicked({
         let get_p = selected_proton;
-        let on_wemod = actions.on_launch_wemod;
-        move |btn| (on_wemod)(get_p(), btn)
+        let on_impulse = actions.on_launch_impulse;
+        move |btn| (on_impulse)(get_p(), btn)
     });
 
     stop_btn.connect_clicked({
@@ -233,7 +233,7 @@ pub fn build_list_row(ctx: &UiCtx, game: &Game) -> GtkBox {
     row.append(&fav_btn);
     row.append(&vbox);
     row.append(&launch_btn);
-    row.append(&wemod_btn);
+    row.append(&impulse_btn);
     row.append(&stop_btn);
     row.append(&options_btn);
     row

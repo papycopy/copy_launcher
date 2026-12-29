@@ -3,7 +3,7 @@ name = "copy_launcher"
 version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Launcher GTK4 de jeux Windows (.exe) sous Linux (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et trainers FLiNG/WeMod"
+description = "Launcher GTK4 de jeux Windows (.exe) sous Linux (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et trainers FLiNG/Impulse"
 
 [dependencies]
 gtk4 = { version = "0.9", features = ["v4_10"] }

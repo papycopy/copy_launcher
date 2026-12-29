@@ -17,8 +17,8 @@ use super::dialogs::{
     open_log_window, open_remove_game_dialog, open_sync_conflict_dialog, open_sync_window,
     open_trainer_search_window,
 };
+use super::impulse_ui;
 use super::metadata_win;
-use super::wemod_ui;
 use crate::config::{AppRoot, Game, GameList};
 use crate::prefix::SyncLaunchPolicy;
 
@@ -48,14 +48,14 @@ impl UiCtx {
 }
 
 pub type LaunchFn = Rc<dyn Fn(Option<PathBuf>, Option<PathBuf>)>;
-pub type WemodLaunchFn = Rc<dyn Fn(Option<PathBuf>, &Button)>;
+pub type ImpulseLaunchFn = Rc<dyn Fn(Option<PathBuf>, &Button)>;
 pub type ButtonActionFn = Rc<dyn Fn(&Button)>;
 pub type SimpleActionFn = Rc<dyn Fn()>;
 
 /// Ensemble complet d'actions attachées à une carte Grille ou une ligne Liste.
 pub struct GameActions {
     pub on_launch: LaunchFn,
-    pub on_launch_wemod: WemodLaunchFn,
+    pub on_launch_impulse: ImpulseLaunchFn,
     pub on_stop: SimpleActionFn,
     pub on_toggle_fav: SimpleActionFn,
     pub on_info: Rc<dyn Fn()>,
@@ -98,11 +98,11 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
         })
     };
 
-    let on_launch_wemod: WemodLaunchFn = {
+    let on_launch_impulse: ImpulseLaunchFn = {
         let c = ctx.clone();
         let g = game.clone();
         Rc::new(move |sel_proton, btn| {
-            if crate::wemod::is_installed(&c.root) {
+            if crate::impulse::is_installed(&c.root) {
                 prelaunch_unified(&c, &g, sel_proton, None, true);
             } else {
                 let parent_win = btn.root().and_then(|rt| rt.downcast::<Window>().ok());
@@ -114,7 +114,7 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
                         prelaunch_unified(&c_after, &g_after, p_after.clone(), None, true);
                     })
                 };
-                wemod_ui::open_wemod_missing_dialog(
+                impulse_ui::open_impulse_missing_dialog(
                     parent_win.as_ref(),
                     &c.root,
                     &g.name,
@@ -236,7 +236,7 @@ pub fn build_game_actions(ctx: &UiCtx, game: &Game) -> GameActions {
 
     GameActions {
         on_launch,
-        on_launch_wemod,
+        on_launch_impulse,
         on_stop,
         on_toggle_fav,
         on_info,
@@ -339,7 +339,7 @@ pub fn spawn_trainer_download(
 //   1. Nettoyage préventif du préfixe (avec sauvegarde auto) si Proton a changé ;
 //   2. Détection de conflit de sauvegardes si le préfixe local est plus récent que Steam ;
 //   3. Avertissement / démarrage automatique du client Steam si fermé ;
-//   4. Lancement effectif (jeu + trainer FLiNG, ou WeMod + jeu).
+//   4. Lancement effectif (jeu + trainer FLiNG, ou Impulse + jeu).
 // ----------------------------------------------------------------------------
 
 fn prelaunch_unified(
@@ -347,7 +347,7 @@ fn prelaunch_unified(
     game0: &Game,
     sel_proton: Option<PathBuf>,
     sel_trainer: Option<PathBuf>,
-    we_mod: bool,
+    with_impulse: bool,
 ) {
     let mut g = game0.clone();
     g.proton = sel_proton.map(|p| p.to_string_lossy().into_owned());
@@ -394,25 +394,31 @@ fn prelaunch_unified(
                         g_next.name
                     )),
                 }
-                sync_conflict_gate(&c_clean, &g_next, sel_trainer.clone(), we_mod);
+                sync_conflict_gate(&c_clean, &g_next, sel_trainer.clone(), with_impulse);
             },
             move || c_cancel.refresh(),
         );
         return;
     }
 
-    sync_conflict_gate(ctx, &g, sel_trainer, we_mod);
+    sync_conflict_gate(ctx, &g, sel_trainer, with_impulse);
 }
 
-fn sync_conflict_gate(ctx: &UiCtx, game: &Game, sel_trainer: Option<PathBuf>, we_mod: bool) {
+fn sync_conflict_gate(ctx: &UiCtx, game: &Game, sel_trainer: Option<PathBuf>, with_impulse: bool) {
     if crate::prefix::has_newer_local_saves_conflict(&ctx.root, game) {
         let c = ctx.clone();
         let g = game.clone();
         open_sync_conflict_dialog(&game.name, move |chosen_policy| {
-            steam_gate_then_execute(&c, &g, sel_trainer.clone(), we_mod, chosen_policy);
+            steam_gate_then_execute(&c, &g, sel_trainer.clone(), with_impulse, chosen_policy);
         });
     } else {
-        steam_gate_then_execute(ctx, game, sel_trainer, we_mod, SyncLaunchPolicy::SafeAuto);
+        steam_gate_then_execute(
+            ctx,
+            game,
+            sel_trainer,
+            with_impulse,
+            SyncLaunchPolicy::SafeAuto,
+        );
     }
 }
 
@@ -420,7 +426,7 @@ fn steam_gate_then_execute(
     ctx: &UiCtx,
     game: &Game,
     sel_trainer: Option<PathBuf>,
-    we_mod: bool,
+    with_impulse: bool,
     policy: SyncLaunchPolicy,
 ) {
     if crate::prefix::is_steam_game(&game.exe) && !crate::prefix::steam_client_running() {
@@ -428,10 +434,10 @@ fn steam_gate_then_execute(
         let c = ctx.clone();
         let g = game.clone();
         open_steam_client_confirm(game, appid, move || {
-            execute_launch(&c, &g, sel_trainer, we_mod, policy);
+            execute_launch(&c, &g, sel_trainer, with_impulse, policy);
         });
     } else {
-        execute_launch(ctx, game, sel_trainer, we_mod, policy);
+        execute_launch(ctx, game, sel_trainer, with_impulse, policy);
     }
 }
 
@@ -439,7 +445,7 @@ fn execute_launch(
     ctx: &UiCtx,
     game: &Game,
     sel_trainer: Option<PathBuf>,
-    we_mod: bool,
+    with_impulse: bool,
     policy: SyncLaunchPolicy,
 ) {
     {
@@ -454,8 +460,8 @@ fn execute_launch(
         let _ = gb.save(&ctx.root);
     }
 
-    if we_mod {
-        execute_wemod_launch(ctx, game, policy);
+    if with_impulse {
+        execute_impulse_launch(ctx, game, policy);
     } else {
         execute_normal_launch(ctx, game, sel_trainer, policy);
     }
@@ -511,23 +517,23 @@ fn execute_normal_launch(
     }
 }
 
-fn execute_wemod_launch(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
-    let first_setup = crate::wemod::needs_first_setup(&ctx.root, game);
+fn execute_impulse_launch(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
+    let first_setup = crate::impulse::needs_first_setup(&ctx.root, game);
     let busy = first_setup.then(|| {
         BusyWin::show(
-            "Lancement de WeMod",
+            "Lancement d'Impulse",
             &format!(
-                "Premier lancement de WeMod + « {} » : préparation du préfixe \
-(.NET 4.8, polices, registre)… cela peut prendre plusieurs minutes.",
+                "Premier lancement d'Impulse + « {} » : préparation du préfixe Proton \
+(liens AppData partagés, polices)… le navigateur WebView2 peut s'installer au premier démarrage.",
                 game.name
             ),
         )
     });
-    let (tx, rx) = std::sync::mpsc::channel::<Result<(u32, u32), String>>();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<u32, String>>();
     let r2 = ctx.root.clone();
     let g2c = game.clone();
     std::thread::spawn(move || {
-        let res = crate::wemod::launch_with_game_and_policy(
+        let res = crate::impulse::launch_with_game_and_policy(
             &r2,
             &g2c,
             g2c.proton.as_deref().map(Path::new),
@@ -537,7 +543,7 @@ fn execute_wemod_launch(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
         let _ = tx.send(res);
     });
     ctx.status
-        .set_label(&format!("Lancement de WeMod + « {} »…", game.name));
+        .set_label(&format!("Lancement d'Impulse + « {} »…", game.name));
     let rx = Rc::new(RefCell::new(rx));
     let c = ctx.clone();
     let key = game.exe.to_string_lossy().into_owned();
@@ -545,15 +551,15 @@ fn execute_wemod_launch(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
     gtk4::glib::timeout_add_local(Duration::from_millis(250), move || {
         use std::sync::mpsc::TryRecvError;
         match rx.borrow_mut().try_recv() {
-            Ok(Ok((gpid, wpid))) => {
+            Ok(Ok(pid)) => {
                 if let Some(b) = &busy {
                     b.close();
                 }
                 c.running
                     .borrow_mut()
-                    .insert(key.clone(), (gpid, Some(wpid), Instant::now()));
+                    .insert(key.clone(), (pid, None, Instant::now()));
                 c.status
-                    .set_label(&format!("WeMod + « {gname} » lancés (pid {gpid})"));
+                    .set_label(&format!("Impulse + « {gname} » lancés (pid {pid})"));
                 c.refresh();
                 gtk4::glib::ControlFlow::Break
             }
@@ -561,7 +567,7 @@ fn execute_wemod_launch(ctx: &UiCtx, game: &Game, policy: SyncLaunchPolicy) {
                 if let Some(b) = &busy {
                     b.close();
                 }
-                c.status.set_label(&format!("WeMod : {e}"));
+                c.status.set_label(&format!("Impulse : {e}"));
                 gtk4::glib::ControlFlow::Break
             }
             Err(TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,

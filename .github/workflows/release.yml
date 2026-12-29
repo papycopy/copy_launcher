@@ -129,7 +129,7 @@ jobs:
           mkdir -p "${PORTABLE_DIR}/bin" \
                    "${PORTABLE_DIR}/prefixes" \
                    "${PORTABLE_DIR}/trainers" \
-                   "${PORTABLE_DIR}/wemod" \
+                   "${PORTABLE_DIR}/impulse" \
                    "${PORTABLE_DIR}/metadata"
           install -m 0755 target/release/copy_launcher "${PORTABLE_DIR}/bin/copy_launcher"
           printf '{"games": []}\n' > "${PORTABLE_DIR}/games.json"
@@ -142,7 +142,7 @@ jobs:
             prefixes/              un préfixe Proton/Wine indépendant par jeu
             trainers/              trainers FLiNG téléchargés automatiquement
             metadata/              jaquettes 2:3, bannières et fiches françaises en cache
-            wemod/                 installation de WeMod/Wand à la demande
+            impulse/               installation d'Impulse à la demande
             logs/                  un journal de lancement par jeu
 
           Utilisation :

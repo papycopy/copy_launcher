@@ -21,7 +21,7 @@ use super::env::{
 use crate::config::Game;
 
 /// Options runtime supplémentaires réservées à l'exécutable principal du jeu
-/// (jamais appliquées aux trainers FLiNG ni à WeMod).
+/// (jamais appliquées aux trainers FLiNG ni à Impulse).
 #[derive(Debug, Clone, Default)]
 pub struct LaunchExtras {
     pub use_mangohud: bool,
@@ -50,7 +50,7 @@ fn spawn_and_reap(mut cmd: Command, ctx: &'static str) -> Result<u32> {
     Ok(pid)
 }
 
-/// Lance un exécutable (trainer, WeMod ou jeu par défaut) dans `prefix_dir`.
+/// Lance un exécutable (trainer, Impulse ou jeu par défaut) dans `prefix_dir`.
 pub fn run_prefixed(
     prefix_dir: &Path,
     exe: &Path,

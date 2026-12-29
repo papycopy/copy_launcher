@@ -39,7 +39,7 @@ pub fn open_launch_options_window(ctx: &UiCtx, game: &Game) {
     content.append(&args_entry);
 
     let args_hint = Label::new(Some(
-        "Exemples : « -windowed », « -skipintro », « -dx12 ». Pris en compte par Lancer, WeMod et le CLI.",
+        "Exemples : « -windowed », « -skipintro », « -dx12 ». Pris en compte par Lancer, Impulse et le CLI.",
     ));
     args_hint.set_wrap(true);
     args_hint.set_xalign(0.0);

@@ -2,7 +2,7 @@
 pkgname=copy_launcher
 pkgver=1.2.0
 pkgrel=1
-pkgdesc="Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et trainers FLiNG/WeMod"
+pkgdesc="Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et trainers FLiNG/Impulse"
 arch=('x86_64')
 url="https://github.com/papycopy/copy_launcher"
 license=('GPL-3.0-or-later')

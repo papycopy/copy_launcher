@@ -345,7 +345,7 @@ button.grid-btn-play-green:hover {
     box-shadow: 0 4px 10px rgba(38, 162, 105, 0.42);
 }
 
-button.grid-btn-wemod-blue {
+button.grid-btn-impulse-blue {
     background-image: linear-gradient(180deg, #3584e4 0%, #1b65c2 100%);
     background-color: #1c71d8;
     color: #ffffff;
@@ -357,14 +357,14 @@ button.grid-btn-wemod-blue {
     box-shadow: 0 2px 5px rgba(28, 113, 216, 0.28);
 }
 
-button.grid-btn-wemod-blue image,
-button.grid-btn-wemod-blue label {
+button.grid-btn-impulse-blue image,
+button.grid-btn-impulse-blue label {
     color: #ffffff;
     font-weight: 900;
     font-size: 0.90em;
 }
 
-button.grid-btn-wemod-blue:hover {
+button.grid-btn-impulse-blue:hover {
     background-image: linear-gradient(180deg, #4b96f1 0%, #2273d8 100%);
     box-shadow: 0 4px 10px rgba(28, 113, 216, 0.42);
 }
@@ -411,7 +411,7 @@ menubutton.grid-btn-chevron > button:hover {
     padding: 36px 32px;
 }
 
-/* ==================== BOUTONS COMMUNS & WEMOD ==================== */
+/* ==================== BOUTONS COMMUNS & IMPULSE ==================== */
 .field-caption {
     font-size: 0.80em;
     font-weight: 600;
@@ -451,7 +451,7 @@ button.btn-launch-green:hover {
     box-shadow: 0 3px 8px rgba(38, 162, 105, 0.36);
 }
 
-button.btn-wemod-blue {
+button.btn-impulse-blue {
     background-image: linear-gradient(180deg, #3584e4 0%, #1b66c4 100%);
     background-color: #1c71d8;
     color: #ffffff;
@@ -462,13 +462,13 @@ button.btn-wemod-blue {
     box-shadow: 0 2px 5px rgba(28, 113, 216, 0.26);
 }
 
-button.btn-wemod-blue label,
-button.btn-wemod-blue image {
+button.btn-impulse-blue label,
+button.btn-impulse-blue image {
     color: #ffffff;
     font-weight: 700;
 }
 
-button.btn-wemod-blue:hover {
+button.btn-impulse-blue:hover {
     background-image: linear-gradient(180deg, #4994ef 0%, #2273d8 100%);
     background-color: #3584e4;
     box-shadow: 0 3px 8px rgba(28, 113, 216, 0.36);
@@ -496,18 +496,18 @@ button.btn-stop-red:hover {
     background-color: #e01b24;
 }
 
-.wemod-banner {
+.impulse-banner {
     background-color: rgba(28, 113, 216, 0.09);
     border: 1px solid rgba(53, 132, 228, 0.38);
     border-radius: 12px;
     padding: 7px 12px;
 }
 
-.wemod-banner-title {
+.impulse-banner-title {
     font-weight: 700;
 }
 
-button.wemod-banner-close {
+button.impulse-banner-close {
     border-radius: 999px;
     padding: 4px 6px;
     min-width: 24px;
@@ -515,7 +515,7 @@ button.wemod-banner-close {
     opacity: 0.65;
 }
 
-button.wemod-banner-close:hover {
+button.impulse-banner-close:hover {
     opacity: 1.0;
 }
 
@@ -526,12 +526,12 @@ button.wemod-banner-close:hover {
     padding: 12px 14px;
 }
 
-.wemod-ok-title {
+.impulse-ok-title {
     color: #26a269;
     font-weight: 700;
 }
 
-.wemod-warn-title {
+.impulse-warn-title {
     color: #e5a50a;
     font-weight: 700;
 }
@@ -542,12 +542,12 @@ button.wemod-banner-close:hover {
     padding: 6px 12px;
 }
 
-progressbar.wemod-progress > trough {
+progressbar.impulse-progress > trough {
     min-height: 12px;
     border-radius: 999px;
 }
 
-progressbar.wemod-progress > trough > progress {
+progressbar.impulse-progress > trough > progress {
     min-height: 12px;
     border-radius: 999px;
     background-image: linear-gradient(90deg, #3584e4 0%, #2ec27e 100%);

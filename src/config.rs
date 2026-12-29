@@ -13,7 +13,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Dossier de données par défaut : dossier caché du dossier personnel.
 pub const DEFAULT_DIR_NAME: &str = ".copy_launcher";
 
-/// Racine du programme : où vivent `prefixes/`, `trainers/`, `wemod/`, `metadata/` et `games.json`.
+/// Racine du programme : où vivent `prefixes/`, `trainers/`, `impulse/`, `metadata/` et `games.json`.
 #[derive(Debug, Clone)]
 pub struct AppRoot(pub PathBuf);
 
@@ -444,8 +444,12 @@ struct Settings {
     grid_scale: Option<GridScale>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sort_order: Option<SortOrder>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dismiss_wemod_banner: Option<bool>,
+    #[serde(
+        default,
+        alias = "dismiss_wemod_banner",
+        skip_serializing_if = "Option::is_none"
+    )]
+    dismiss_impulse_banner: Option<bool>,
 }
 
 pub fn load_view_mode() -> ViewMode {
@@ -478,13 +482,13 @@ pub fn save_sort_order(order: SortOrder) {
     let _ = save_settings(&s);
 }
 
-pub fn load_wemod_banner_dismissed() -> bool {
-    load_settings().dismiss_wemod_banner.unwrap_or(false)
+pub fn load_impulse_banner_dismissed() -> bool {
+    load_settings().dismiss_impulse_banner.unwrap_or(false)
 }
 
-pub fn save_wemod_banner_dismissed(dismissed: bool) {
+pub fn save_impulse_banner_dismissed(dismissed: bool) {
     let mut s = load_settings();
-    s.dismiss_wemod_banner = Some(dismissed);
+    s.dismiss_impulse_banner = Some(dismissed);
     let _ = save_settings(&s);
 }
 
@@ -532,7 +536,7 @@ pub fn clear_preference() -> Result<()> {
     if s.view_mode.is_none()
         && s.grid_scale.is_none()
         && s.sort_order.is_none()
-        && s.dismiss_wemod_banner.is_none()
+        && s.dismiss_impulse_banner.is_none()
     {
         if let Some(p) = settings_path()
             && p.exists()
@@ -587,10 +591,11 @@ impl AppRoot {
     }
 
     pub fn purge_data(&self) -> Result<Vec<String>> {
-        const DATA_ENTRIES: [&str; 7] = [
+        const DATA_ENTRIES: [&str; 8] = [
             "games.json",
             "prefixes",
             "trainers",
+            "impulse",
             "wemod",
             "logs",
             "metadata",

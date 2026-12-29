@@ -8,7 +8,7 @@ Lanceur graphique moderne de jeux Windows (`.exe`) pour Linux, écrit en **Rust 
 
 - **Double affichage Galerie 2:3 (`⊞ Grille`) & Vue Liste (`☰ Liste`)** :
   - affiches verticales haute définition `600×900` avec **fond ambiant flouté** automatique (zéro bande noire sur les bannières horizontales `16:9` / GOG) et cache mémoire `gdk::Texture` ;
-  - 3 densités de cartes (`Compact`, `Normal`, `Grand`), centrage symétrique, badges distincts **`🎯 FLiNG`** vs bouton bleu **`W` (WeMod)**, et vue Liste responsive sans troncature prématurée ;
+  - 3 densités de cartes (`Compact`, `Normal`, `Grand`), centrage symétrique, badges distincts **`🎯 FLiNG`** vs bouton bleu **`I` (Impulse)**, et vue Liste responsive sans troncature prématurée ;
   - filtre de recherche instantané (`Ctrl+F`), **épinglage en favoris (`★`)** et **6 modes de tri** (*Ajout*, *A → Z*, *Récents*, *Temps de jeu*, *En cours*, *Metacritic*).
 - **Métadonnées & jaquettes automatiques en français (Steam + GOG + cache local 0 ms)** :
   - pré-chargement instantané hors-ligne depuis `Steam/appcache/librarycache/<appid>/` (y compris les sous-dossiers hashés Steam 2025+) ;
@@ -24,13 +24,13 @@ Lanceur graphique moderne de jeux Windows (`.exe`) pour Linux, écrit en **Rust 
   - comparaison automatique des horodatages (`mtime`) avant un `pull` depuis Steam : si les sauvegardes locales de Copy Launcher sont plus récentes, une alerte interactive propose de conserver la progression locale, d'importer Steam ou de lancer sans synchro ;
   - snapshot automatique de secours dans `<root>/backups/<clé>/pre_sync/` avant tout remplacement.
 - **Mise à jour interactive GTK4 & sécurité renforcée** :
-  - vérification cryptographique **SHA-256 obligatoire** (`SHA256SUMS`) avant toute élévation Polkit (`pkexec`) ou remplacement atomique du binaire, et validation **SHA-1** des paquets WeMod (`.nupkg`) ;
+  - vérification cryptographique **SHA-256 obligatoire** (`SHA256SUMS` et digest API GitHub) avant toute élévation Polkit (`pkexec`), remplacement atomique du binaire ou installation de l'archive Impulse (`Impulse.zip`) ;
   - extraction confinée anti-*Zip-Slip* (rejet des liens symboliques) pour les archives de trainers FLiNG ;
   - prise en charge native d'**Arch Linux / CachyOS** (`.pkg.tar.xz` via `pacman -U`), **Debian / Ubuntu** (`.deb`), **Fedora / openSUSE** (`.rpm`), **Solus** (`.eopkg`), de l'archive portable et du binaire autonome.
 
 ## Dossier de données
 
-Contient `games.json`, `prefixes/`, `trainers/`, `metadata/`, `backups/`, `wemod/` et `logs/` (ainsi que `bin/` et `LISEZMO.txt` dans la distribution portable).
+Contient `games.json`, `prefixes/`, `trainers/`, `metadata/`, `backups/`, `impulse/` et `logs/` (ainsi que `bin/` et `LISEZMO.txt` dans la distribution portable).
 
 Ordre de détection au lancement :
 
@@ -41,7 +41,7 @@ Ordre de détection au lancement :
 
 > **Note :** Les commandes CLI en lecture seule (`--help`, `--version`, `--scan`, `--check-deps`, `--data-root`, `--check-update`) n'écrivent rien sur le disque et ne créent pas `~/.copy_launcher` tant qu'aucune session graphique ou aucun lancement de jeu n'a démarré.
 
-La **session WeMod** (connexion au compte) reste partagée entre tous les jeux et tous les dossiers de données dans `~/.config/copy_launcher/wemod_login`.
+Les **données Impulse** (session Wand, réglages, tables et navigateur WebView2) restent partagées entre tous les jeux et tous les dossiers de données dans `~/.config/copy_launcher/impulse_data/` (reliées à chaque préfixe via `AppData/Roaming/wemod`, `AppData/Local/Wand` et `AppData/Local/Impulse`). Impulse remplace l'ancien WeMod/Wand, devenu payant : il lance les trainers Wand/WeMod et les tables Cheat Engine via `https://github.com/tweak-for-me/impulse`.
 
 ## Installation
 

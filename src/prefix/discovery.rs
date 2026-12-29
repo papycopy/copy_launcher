@@ -299,7 +299,7 @@ pub(super) fn compat_tools_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-pub(super) fn proton_from_existing_prefix(prefix_dir: &Path) -> Option<PathBuf> {
+pub fn proton_from_existing_prefix(prefix_dir: &Path) -> Option<PathBuf> {
     let info = std::fs::read_to_string(prefix_dir.join("compatdata/config_info")).ok()?;
     let fonts_line = info.lines().nth(1)?.trim();
     if fonts_line.is_empty() {

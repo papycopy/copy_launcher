@@ -41,7 +41,7 @@ DESCRIPTION = (
     "prefix under the configurable data folder (~/.copy_launcher by default). "
     "It scans Steam, Heroic, Lutris, Bottles, and Faugus libraries, fetches French "
     "metadata and 2:3 box art covers (Steam/GOG + offline Steam cache), downloads "
-    "FLiNG trainers, installs WeMod/Wand, and safely syncs save files with Steam."
+    "FLiNG trainers, installs Impulse (Wand/WeMod trainers), and safely syncs save files with Steam."
 )
 DESCRIPTION_FR = (
     "Copy Launcher est un lanceur graphique GTK4 moderne pour jeux Windows (.exe) "
@@ -49,7 +49,7 @@ DESCRIPTION_FR = (
     "sous le dossier de données configurable (~/.copy_launcher par défaut). Il détecte "
     "les bibliothèques Steam, Heroic, Lutris, Bottles et Faugus, récupère les jaquettes "
     "2:3 et métadonnées en français (Steam/GOG + cache local hors-ligne), télécharge les "
-    "trainers FLiNG, installe WeMod/Wand et synchronise les sauvegardes avec Steam."
+    "trainers FLiNG, installe Impulse (trainers Wand/WeMod) et synchronise les sauvegardes avec Steam."
 )
 DEPENDS_DEB = "libc6, libgcc-s1, libgtk-4-1, curl, ca-certificates, unzip"
 RPM_GTK_REQUIRE = "(gtk4 or libgtk-4-1 or gtk+4.0)"

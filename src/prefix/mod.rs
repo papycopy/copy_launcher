@@ -13,9 +13,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use discovery::{
-    find_proton, find_umu_run, find_wine, is_steam_game, list_proton, mounted_game_volumes,
-    resolve_host_path, start_steam_background, steam_appid, steam_client_running,
-    steam_install_path, steam_libraries, steam_roots, user_homes,
+    find_proton, find_umu_run, find_wine, is_steam_game, list_proton, looks_like_proton,
+    mounted_game_volumes, proton_from_existing_prefix, resolve_host_path, start_steam_background,
+    steam_appid, steam_client_running, steam_install_path, steam_libraries, steam_roots,
+    user_homes,
 };
 pub use env::{append_log, redirect_to_log};
 pub use proc::{
@@ -81,6 +82,57 @@ pub fn launch(root: &AppRoot, game: &Game) -> Result<u32> {
     launch_with_policy(root, game, SyncLaunchPolicy::SafeAuto)
 }
 
+/// Applique la synchronisation des sauvegardes avant un lancement (pull Steam →
+/// lanceur ou push lanceur → Steam selon `policy`), avec snapshot de secours.
+pub fn prepare_saves_for_launch(
+    root: &AppRoot,
+    game: &Game,
+    prefix_dir: &Path,
+    policy: SyncLaunchPolicy,
+) -> Result<()> {
+    if !game.sync_steam {
+        return Ok(());
+    }
+    let Some(steam_pfx) = crate::sync::resolve_steam_prefix(&game.exe) else {
+        return Ok(());
+    };
+    let launcher_pfx = crate::sync::effective_pfx(prefix_dir);
+    let folders =
+        crate::sync::effective_save_folders(&game.save_paths, &launcher_pfx, Some(&steam_pfx));
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let bkp = root
+        .backups_dir()
+        .join(root.resolve_game_key(&game.exe))
+        .join("pre_sync");
+    match policy {
+        SyncLaunchPolicy::SafeAuto => {
+            match crate::sync::inspect_sync_freshness(&steam_pfx, &launcher_pfx, &folders) {
+                crate::sync::SyncFreshness::LauncherNewer { .. } => {
+                    anyhow::bail!(
+                        "Les sauvegardes locales de « {} » sont plus récentes que celles de Steam — synchronisation suspendue pour éviter toute perte.",
+                        game.name
+                    );
+                }
+                _ => {
+                    crate::sync::snapshot_saves_before_overwrite(&bkp, &launcher_pfx, &folders);
+                    crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
+                }
+            }
+        }
+        SyncLaunchPolicy::ForcePullFromSteam => {
+            crate::sync::snapshot_saves_before_overwrite(&bkp, &launcher_pfx, &folders);
+            crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
+        }
+        SyncLaunchPolicy::KeepLocalAndPush => {
+            crate::sync::snapshot_saves_before_overwrite(&bkp, &steam_pfx, &folders);
+            crate::sync::sync_push(&steam_pfx, &launcher_pfx, &folders);
+        }
+    }
+    Ok(())
+}
+
 /// Lance un jeu avec son préfixe dédié en appliquant la politique de synchro choisie,
 /// puis démarre un observateur détaché (`--watch-session`) qui survivra même si
 /// la fenêtre Copy Launcher est fermée en cours de partie.
@@ -94,47 +146,7 @@ pub fn launch_with_policy(root: &AppRoot, game: &Game, policy: SyncLaunchPolicy)
     }
     create_prefix(&prefix_dir, &game.exe)?;
 
-    let launcher_pfx = crate::sync::effective_pfx(&prefix_dir);
-    if game.sync_steam
-        && let Some(steam_pfx) = crate::sync::resolve_steam_prefix(&game.exe)
-    {
-        let folders =
-            crate::sync::effective_save_folders(&game.save_paths, &launcher_pfx, Some(&steam_pfx));
-        if !folders.is_empty() {
-            let bkp = root
-                .backups_dir()
-                .join(root.resolve_game_key(&game.exe))
-                .join("pre_sync");
-            match policy {
-                SyncLaunchPolicy::SafeAuto => {
-                    match crate::sync::inspect_sync_freshness(&steam_pfx, &launcher_pfx, &folders) {
-                        crate::sync::SyncFreshness::LauncherNewer { .. } => {
-                            anyhow::bail!(
-                                "Les sauvegardes locales de « {} » sont plus récentes que celles de Steam — synchronisation suspendue pour éviter toute perte.",
-                                game.name
-                            );
-                        }
-                        _ => {
-                            crate::sync::snapshot_saves_before_overwrite(
-                                &bkp,
-                                &launcher_pfx,
-                                &folders,
-                            );
-                            crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
-                        }
-                    }
-                }
-                SyncLaunchPolicy::ForcePullFromSteam => {
-                    crate::sync::snapshot_saves_before_overwrite(&bkp, &launcher_pfx, &folders);
-                    crate::sync::sync_pull(&steam_pfx, &launcher_pfx, &folders);
-                }
-                SyncLaunchPolicy::KeepLocalAndPush => {
-                    crate::sync::snapshot_saves_before_overwrite(&bkp, &steam_pfx, &folders);
-                    crate::sync::sync_push(&steam_pfx, &launcher_pfx, &folders);
-                }
-            }
-        }
-    }
+    prepare_saves_for_launch(root, game, &prefix_dir, policy)?;
 
     let extras = LaunchExtras::from_game(game);
     let pid = run_prefixed_with_extras(
@@ -145,7 +157,7 @@ pub fn launch_with_policy(root: &AppRoot, game: &Game, policy: SyncLaunchPolicy)
         &extras,
     )?;
 
-    spawn_detached_session_watcher(root, &game.exe, pid, None);
+    spawn_detached_session_watcher(root, &game.exe, pid);
     Ok(pid)
 }
 
@@ -166,15 +178,10 @@ fn is_current_prefix_generation(prefix_dir: &Path, token: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Démarre un sous-processus détaché `copy_launcher --watch-session <exe> <pid> <token> [wpid]`
-/// afin que l'enregistrement du temps de jeu, le `sync_push` des sauvegardes vers Steam
-/// et la fermeture différée de WeMod s'exécutent même si l'interface GTK4 est fermée.
-pub fn spawn_detached_session_watcher(
-    root: &AppRoot,
-    game_exe: &Path,
-    wrapper_pid: u32,
-    wemod_pid: Option<u32>,
-) {
+/// Démarre un sous-processus détaché `copy_launcher --watch-session <exe> <pid> <token>`
+/// afin que l'enregistrement du temps de jeu et le `sync_push` des sauvegardes
+/// vers Steam s'exécutent même si l'interface GTK4 est fermée.
+pub fn spawn_detached_session_watcher(root: &AppRoot, game_exe: &Path, wrapper_pid: u32) {
     let prefix_dir = root.game_prefix(game_exe);
     let token = next_prefix_generation_token(&prefix_dir);
 
@@ -186,9 +193,6 @@ pub fn spawn_detached_session_watcher(
             .arg(game_exe)
             .arg(wrapper_pid.to_string())
             .arg(&token);
-        if let Some(wp) = wemod_pid {
-            cmd.arg(wp.to_string());
-        }
         cmd.env("COPY_LAUNCHER_HOME", &root.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -205,19 +209,18 @@ pub fn spawn_detached_session_watcher(
     let r_clone = root.clone();
     let exe_clone = game_exe.to_path_buf();
     std::thread::spawn(move || {
-        run_session_watcher_blocking(&r_clone, &exe_clone, wrapper_pid, &token, wemod_pid);
+        run_session_watcher_blocking(&r_clone, &exe_clone, wrapper_pid, &token);
     });
 }
 
 /// Point d'entrée exécuté par `copy_launcher --watch-session` : attend la fin réelle
-/// du jeu, met à jour `playtime_secs` + `last_played`, synchronise les sauvegardes
-/// vers Steam et referme proprement WeMod le cas échéant.
+/// du jeu, met à jour `playtime_secs` + `last_played` et synchronise les
+/// sauvegardes vers Steam.
 pub fn run_session_watcher_blocking(
     root: &AppRoot,
     game_exe: &Path,
     wrapper_pid: u32,
     token: &str,
-    wemod_pid: Option<u32>,
 ) {
     let started = Instant::now();
     let prefix_dir = root.game_prefix(game_exe);
@@ -286,14 +289,6 @@ pub fn run_session_watcher_blocking(
                 crate::sync::snapshot_saves_before_overwrite(&bkp, &steam_pfx, &folders);
                 crate::sync::sync_push(&steam_pfx, &launcher_pfx, &folders);
             }
-        }
-    }
-
-    if let Some(wpid) = wemod_pid {
-        std::thread::sleep(Duration::from_secs(6));
-        if is_current_prefix_generation(&prefix_dir, token) {
-            stop_in_prefix(&prefix_dir, Some("wemod_bin"));
-            stop(wpid);
         }
     }
 }

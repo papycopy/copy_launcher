@@ -6,11 +6,11 @@
 pub mod actions;
 pub mod dialogs;
 pub mod grid_card;
+pub mod impulse_ui;
 pub mod list_row;
 pub mod metadata_win;
 pub mod tex_cache;
 pub mod update_ui;
-pub mod wemod_ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -130,7 +130,7 @@ pub fn run(root: AppRoot) -> anyhow::Result<()> {
 }
 
 fn build_ui(app: &Application, root: AppRoot) -> ApplicationWindow {
-    wemod_ui::install_app_css();
+    impulse_ui::install_app_css();
 
     let games = Rc::new(RefCell::new(GameList::load(&root).unwrap_or_default()));
     let rows: Rows = Rc::new(RefCell::new(Vec::new()));
@@ -172,7 +172,7 @@ fn build_ui(app: &Application, root: AppRoot) -> ApplicationWindow {
     let (deps_btn, _) = make_icon_button(
         "emblem-system-symbolic",
         "Dépendances",
-        "Vérifier les paquets système requis, outils gaming et WeMod",
+        "Vérifier les paquets système requis, outils gaming et Impulse",
     );
     let (data_btn, _) = make_icon_button(
         "folder-symbolic",
@@ -376,7 +376,8 @@ fn build_ui(app: &Application, root: AppRoot) -> ApplicationWindow {
         running,
     };
 
-    let wemod_banner = wemod_ui::build_wemod_banner(&win, &ctx.root, &ctx.status, ctx.refresh_cb());
+    let impulse_banner =
+        impulse_ui::build_impulse_banner(&win, &ctx.root, &ctx.status, ctx.refresh_cb());
 
     bar.append(&title);
     bar.append(&add_btn);
@@ -592,7 +593,7 @@ fn build_ui(app: &Application, root: AppRoot) -> ApplicationWindow {
     subbar.append(&switcher);
 
     content.append(&bar);
-    content.append(&wemod_banner);
+    content.append(&impulse_banner);
     content.append(&subbar);
     content.append(&stack);
     content.append(&ctx.status);
@@ -793,7 +794,7 @@ fn add_game_flow(ctx: &UiCtx, exe: PathBuf) {
 }
 
 pub fn refresh_library(ctx: &UiCtx) {
-    wemod_ui::sync_wemod_banner(&ctx.root);
+    impulse_ui::sync_impulse_banner(&ctx.root);
 
     {
         let rb = ctx.rows.borrow();

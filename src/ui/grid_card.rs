@@ -1,7 +1,7 @@
 // ============================================================================
 // ui/grid_card.rs — mode Grille (« Poster Gallery » 2:3) de Copy Launcher
 //   - Textures GDK mises en cache + fond flouté ambiant pour les bannières 16:9
-//   - Distinction sémantique claire : badge flottant `🎯 FLiNG` vs bouton `W` WeMod
+//   - Distinction sémantique claire : badge flottant `🎯 FLiNG` vs bouton `I` Impulse
 //   - Sous-titre `Année • Studio` jamais tronqué sur l'année en mode Compact (S)
 // ============================================================================
 
@@ -326,7 +326,7 @@ pub fn build_grid_card(
     let (proton_combo, trainer_combo, selected_proton) =
         build_proton_and_trainer_dropdowns(root, game, &trainers);
 
-    // Barre d'actions : [ ▶ vert (jeu + FLiNG) ] [ W bleu (WeMod) ] (ou [ ■ rouge ]) + [ ▾ ]
+    // Barre d'actions : [ ▶ vert (jeu + FLiNG) ] [ I bleu (Impulse) ] (ou [ ■ rouge ]) + [ ▾ ]
     let btn_row = GtkBox::new(Orientation::Horizontal, 5);
 
     let play_btn = Button::new();
@@ -343,14 +343,17 @@ pub fn build_grid_card(
     }));
     play_btn.set_visible(!is_running);
 
-    let wemod_btn = Button::new();
-    let w_lbl = Label::new(Some("W"));
-    wemod_btn.set_child(Some(&w_lbl));
-    wemod_btn.set_hexpand(true);
-    wemod_btn.add_css_class("grid-btn-wemod-blue");
-    wemod_btn.set_cursor_from_name(Some("pointer"));
-    wemod_btn.set_tooltip_text(Some(&format!("Lancer « {} » avec WeMod / Wand", game.name)));
-    wemod_btn.set_visible(!is_running);
+    let impulse_btn = Button::new();
+    let i_lbl = Label::new(Some("I"));
+    impulse_btn.set_child(Some(&i_lbl));
+    impulse_btn.set_hexpand(true);
+    impulse_btn.add_css_class("grid-btn-impulse-blue");
+    impulse_btn.set_cursor_from_name(Some("pointer"));
+    impulse_btn.set_tooltip_text(Some(&format!(
+        "Lancer « {} » avec Impulse (trainers Wand/WeMod)",
+        game.name
+    )));
+    impulse_btn.set_visible(!is_running);
 
     let stop_btn = Button::new();
     let stop_icon = Image::from_icon_name("media-playback-stop-symbolic");
@@ -384,10 +387,10 @@ pub fn build_grid_card(
         }
     });
 
-    wemod_btn.connect_clicked({
+    impulse_btn.connect_clicked({
         let get_p = selected_proton;
-        let on_wemod = actions.on_launch_wemod;
-        move |btn| (on_wemod)(get_p(), btn)
+        let on_impulse = actions.on_launch_impulse;
+        move |btn| (on_impulse)(get_p(), btn)
     });
 
     stop_btn.connect_clicked({
@@ -395,13 +398,13 @@ pub fn build_grid_card(
         move |_| (on_stop)()
     });
 
-    for w in [&play_btn, &wemod_btn, &stop_btn] {
+    for w in [&play_btn, &impulse_btn, &stop_btn] {
         w.set_valign(Align::Fill);
     }
     opts_btn.set_valign(Align::Fill);
 
     btn_row.append(&play_btn);
-    btn_row.append(&wemod_btn);
+    btn_row.append(&impulse_btn);
     btn_row.append(&stop_btn);
     btn_row.append(&opts_btn);
     footer.append(&btn_row);
