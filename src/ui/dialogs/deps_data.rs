@@ -313,7 +313,7 @@ pub fn open_data_window(parent: &ApplicationWindow, root: &AppRoot, status: &Lab
     imp_uninst_btn.add_css_class("destructive-action");
     imp_uninst_btn.set_valign(Align::Center);
     imp_uninst_btn.set_tooltip_text(Some(
-        "Supprime Impulse.exe et les liens des préfixes ; les données partagées (impulse_data/) sont conservées",
+        "Supprime Impulse.exe et les liens des préfixes ; option pour supprimer aussi les données partagées (impulse_data/, wemod_login/)",
     ));
 
     imp_top.append(&imp_info);
@@ -353,22 +353,14 @@ pub fn open_data_window(parent: &ApplicationWindow, root: &AppRoot, status: &Lab
     (imp_refresh)();
 
     imp_uninst_btn.connect_clicked({
+        let w = win.clone();
         let r = root.clone();
         let st = status.clone();
         let rf = imp_refresh.clone();
-        move |btn| {
-            btn.set_sensitive(false);
-            match crate::impulse::uninstall(&r) {
-                Ok(()) => {
-                    st.set_label("Impulse a été désinstallé.");
-                    impulse_ui::sync_impulse_banner(&r);
-                    (rf)();
-                }
-                Err(e) => {
-                    btn.set_sensitive(true);
-                    st.set_label(&format!("Désinstallation d'Impulse : échec — {e:#}"));
-                }
-            }
+        move |_| {
+            let rf2 = rf.clone();
+            let done: Rc<dyn Fn()> = Rc::new(move || (rf2)());
+            impulse_ui::open_impulse_uninstall_confirm(Some(&w), &r, &st, done);
         }
     });
 
@@ -482,7 +474,8 @@ fn purge_data_entries() -> &'static str {
     "• la liste des jeux (games.json)\n\
      • les préfixes Proton/Wine de chaque jeu (prefixes/)\n\
      • les trainers FLiNG (trainers/) et jaquettes (metadata/)\n\
-     • Impulse installé (impulse/), sauvegardes de secours (backups/) et logs (logs/)"
+     • Impulse installé (impulse/), sauvegardes de secours (backups/) et logs (logs/)\n\
+     • les données partagées d'Impulse et l'ancien login WeMod (impulse_data/, wemod_login/ — hors du dossier de données)"
 }
 
 fn open_purge_confirm1(
@@ -627,7 +620,15 @@ fn open_purge_confirm2(
                         }
                     }
                 }
-                let _ = tx.send(r.purge_data().map_err(|e| format!("{e:#}")));
+                // Données partagées hors racine (Impulse : connexion, cache,
+                // tables ; ancien login WeMod) — supprimées avec le reste.
+                let res = crate::impulse::remove_shared_data()
+                    .and_then(|shared| {
+                        let mut removed = r.purge_data()?;
+                        removed.extend(shared);
+                        Ok(removed)
+                    });
+                let _ = tx.send(res.map_err(|e| format!("{e:#}")));
             });
             let rx = Rc::new(RefCell::new(rx));
             let res2 = res.clone();

@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, ApplicationWindow, Box as GtkBox, Button, CssProvider, Image, Label, Orientation,
-    ProgressBar, Window,
+    Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, CssProvider, Image, Label,
+    Orientation, ProgressBar, Window,
 };
 
 use crate::config::{self, AppRoot};
@@ -605,6 +605,101 @@ fn open_impulse_popup(
     });
 }
 
+/// Confirmation « Désinstaller Impulse » : propose de conserver les données
+/// partagées (défaut) ou de tout supprimer (connexion, cache WebView2, tables
+/// Cheat Engine — `impulse_data/` et ancien login WeMod `wemod_login/`).
+pub fn open_impulse_uninstall_confirm(
+    parent: Option<&Window>,
+    root: &AppRoot,
+    status: &Label,
+    on_done: Rc<dyn Fn()>,
+) {
+    let win = Window::builder()
+        .title("Désinstaller Impulse")
+        .modal(true)
+        .default_width(580)
+        .resizable(false)
+        .build();
+    if let Some(p) = parent {
+        win.set_transient_for(Some(p));
+    }
+
+    let content = GtkBox::new(Orientation::Vertical, 12);
+    content.set_margin_start(20);
+    content.set_margin_end(20);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+
+    let head = Label::new(Some("🗑 Désinstaller Impulse ?"));
+    head.set_xalign(0.0);
+    head.add_css_class("title-3");
+    content.append(&head);
+
+    let msg = Label::new(Some(
+        "Sont supprimés : Impulse.exe, le marqueur de version et les liens AppData partagés des préfixes de jeux.\n\n\
+         Par défaut, les données partagées sont CONSERVÉES (connexion Impulse, cache WebView2, tables Cheat Engine) : \
+         une réinstallation vous reconnectera automatiquement.",
+    ));
+    msg.set_xalign(0.0);
+    msg.set_wrap(true);
+    content.append(&msg);
+
+    let purge_chk = CheckButton::with_label(
+        "Supprimer aussi les données partagées (connexion, cache, tables) — impulse_data/ et wemod_login/",
+    );
+    purge_chk.set_tooltip_text(Some(
+        "La réinstallation d'Impulse repartira alors de zéro : déconnexion et cache régénéré.",
+    ));
+    content.append(&purge_chk);
+
+    let actions = GtkBox::new(Orientation::Horizontal, 10);
+    actions.set_halign(Align::End);
+    actions.set_margin_top(6);
+
+    let cancel_btn = Button::with_label("Annuler");
+    cancel_btn.connect_clicked({
+        let w = win.clone();
+        move |_| w.close()
+    });
+
+    let uninstall_btn = Button::with_label("🗑 Désinstaller");
+    uninstall_btn.add_css_class("destructive-action");
+    uninstall_btn.connect_clicked({
+        let w = win.clone();
+        let r = root.clone();
+        let st = status.clone();
+        let purge = purge_chk.clone();
+        let done = on_done;
+        move |btn| {
+            let purge_shared = purge.is_active();
+            btn.set_sensitive(false);
+            match impulse::uninstall(&r, purge_shared) {
+                Ok(()) => {
+                    st.set_label(if purge_shared {
+                        "Impulse et ses données partagées ont été supprimés."
+                    } else {
+                        "Impulse a été désinstallé (données partagées conservées)."
+                    });
+                    sync_impulse_banner(&r);
+                    (done)();
+                    w.close();
+                }
+                Err(e) => {
+                    btn.set_sensitive(true);
+                    st.set_label(&format!("Désinstallation d'Impulse : échec — {e:#}"));
+                }
+            }
+        }
+    });
+
+    actions.append(&cancel_btn);
+    actions.append(&uninstall_btn);
+    content.append(&actions);
+
+    win.set_child(Some(&content));
+    win.present();
+}
+
 pub fn build_deps_impulse_section(
     deps_win: &Window,
     root: &AppRoot,
@@ -677,24 +772,19 @@ pub fn build_deps_impulse_section(
     (refresh_card)();
 
     uninst_btn.connect_clicked({
+        let dw = deps_win.clone();
         let r = root.clone();
         let st = status.clone();
         let cb = on_changed.clone();
         let rc = refresh_card.clone();
-        move |btn| {
-            btn.set_sensitive(false);
-            match impulse::uninstall(&r) {
-                Ok(()) => {
-                    st.set_label("Impulse a été désinstallé.");
-                    sync_impulse_banner(&r);
-                    (rc)();
-                    (cb)();
-                }
-                Err(e) => {
-                    btn.set_sensitive(true);
-                    st.set_label(&format!("Désinstallation d'Impulse : échec — {e:#}"));
-                }
-            }
+        move |_| {
+            let rc2 = rc.clone();
+            let cb2 = cb.clone();
+            let done: Rc<dyn Fn()> = Rc::new(move || {
+                (rc2)();
+                (cb2)();
+            });
+            open_impulse_uninstall_confirm(Some(&dw), &r, &st, done);
         }
     });
 

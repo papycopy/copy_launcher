@@ -152,24 +152,13 @@ fn update_inner(
     Ok(impulse_exe(root))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::normalize_tag;
-
-    #[test]
-    fn normalizes_github_tags_for_comparison() {
-        assert_eq!(normalize_tag("v0.16.0"), normalize_tag("0.16.0"));
-        assert_eq!(normalize_tag("V0.16.0"), normalize_tag("v0.16.0"));
-        assert_eq!(normalize_tag(" v1.2.3 "), "1.2.3");
-        assert_ne!(normalize_tag("v0.16.0"), normalize_tag("v0.17.0"));
-    }
-}
-
 /// Désinstalle Impulse : arrête les processus Impulse des préfixes, retire les
 /// liens AppData partagés, supprime `impulse/Impulse.exe`, le marqueur
 /// `.version` et les fichiers temporaires. Les données partagées
-/// (`impulse_data/`) sont conservées.
-pub fn uninstall(root: &AppRoot) -> Result<()> {
+/// (`impulse_data/`) sont conservées, sauf si `purge_shared` est vrai — auquel
+/// cas `impulse_data/` (connexion, cache WebView2, tables) et l'ancien login
+/// WeMod (`wemod_login/`) sont supprimés aussi.
+pub fn uninstall(root: &AppRoot, purge_shared: bool) -> Result<()> {
     let prefixes = root.0.join("prefixes");
     if let Ok(rd) = std::fs::read_dir(&prefixes) {
         for entry in rd.flatten() {
@@ -197,5 +186,52 @@ pub fn uninstall(root: &AppRoot) -> Result<()> {
             }
         }
     }
+
+    if purge_shared {
+        // Suppression complète : données partagées (`impulse_data/`, hors
+        // racine) et ancien login WeMod (`wemod_login/`), pour qu'une
+        // réinstallation reparte de zéro (connexion, cache, tables inclus).
+        super::remove_shared_data()?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_tag;
+    use crate::config::AppRoot;
+
+    #[test]
+    fn normalizes_github_tags_for_comparison() {
+        assert_eq!(normalize_tag("v0.16.0"), normalize_tag("0.16.0"));
+        assert_eq!(normalize_tag("V0.16.0"), normalize_tag("v0.16.0"));
+        assert_eq!(normalize_tag(" v1.2.3 "), "1.2.3");
+        assert_ne!(normalize_tag("v0.16.0"), normalize_tag("v0.17.0"));
+    }
+
+    #[test]
+    fn uninstall_purge_shared_removes_exe_and_shared_data() {
+        let base = std::env::temp_dir().join(format!("cl_uninst_{}", std::process::id()));
+        let cfg = base.join("xdg");
+        let root_dir = base.join("root");
+        std::fs::create_dir_all(cfg.join("copy_launcher/impulse_data/Roaming/wemod")).unwrap();
+        std::fs::create_dir_all(cfg.join("copy_launcher/wemod_login")).unwrap();
+        std::fs::create_dir_all(root_dir.join("impulse")).unwrap();
+        std::fs::write(root_dir.join("impulse/Impulse.exe"), b"x").unwrap();
+        std::fs::write(root_dir.join("impulse/.version"), b"v0.16.0").unwrap();
+        let prev = std::env::var("XDG_CONFIG_HOME").ok();
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &cfg) };
+        let root = AppRoot(root_dir.clone());
+        let res = super::uninstall(&root, true);
+        match prev {
+            Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
+            None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+        }
+        res.unwrap();
+        assert!(!root_dir.join("impulse/Impulse.exe").exists());
+        assert!(!root_dir.join("impulse/.version").exists());
+        assert!(!cfg.join("copy_launcher/impulse_data").exists());
+        assert!(!cfg.join("copy_launcher/wemod_login").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

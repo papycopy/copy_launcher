@@ -79,6 +79,30 @@ pub(super) const SHARED_LINKS: [(&str, &str); 3] = [
     ("AppData/Local/Impulse", "Local/Impulse"),
 ];
 
+/// Supprime les données partagées d'Impulse **hors racine** : `impulse_data/`
+/// (connexion, cache WebView2, tables Cheat Engine) et l'ancien login WeMod
+/// `wemod_login/`. Retourne les noms des entrées supprimées. Utilisé par la
+/// désinstallation « tout supprimer » et par la purge complète des données.
+pub fn remove_shared_data() -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    if let Some(base) = shared_data_dir()
+        && base.symlink_metadata().is_ok()
+    {
+        crate::config::remove_tree(&base)
+            .with_context(|| format!("suppression de {}", base.display()))?;
+        removed.push("impulse_data".to_string());
+    }
+    if let Some(cfg) = crate::config::config_dir() {
+        let legacy = cfg.join("wemod_login");
+        if legacy.symlink_metadata().is_ok() {
+            crate::config::remove_tree(&legacy)
+                .with_context(|| format!("suppression de {}", legacy.display()))?;
+            removed.push("wemod_login".to_string());
+        }
+    }
+    Ok(removed)
+}
+
 /// Crée (au besoin) les dossiers partagés d'Impulse et amorce `Roaming/wemod`
 /// depuis l'ancienne session WeMod de Copy Launcher si elle existe.
 pub fn ensure_shared_dirs(root: &AppRoot) -> Result<PathBuf> {
