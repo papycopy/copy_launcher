@@ -33,6 +33,23 @@ pub fn impulse_root(root: &AppRoot) -> PathBuf {
     root.0.join("impulse")
 }
 
+/// Fichier marqueur `<programme>/impulse/.version` contenant le tag GitHub de
+/// la dernière version installée (ex. `v0.16.0`), écrit à chaque installation
+/// ou mise à jour réussie.
+pub const VERSION_MARKER: &str = ".version";
+
+/// Version (tag GitHub) d'Impulse installée, lue depuis le marqueur `.version` ;
+/// `None` si absent (installation ancienne ou-manuelle) ou vide.
+pub fn installed_version(root: &AppRoot) -> Option<String> {
+    let txt = std::fs::read_to_string(impulse_root(root).join(VERSION_MARKER)).ok()?;
+    let tag = txt.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
 /// Exécutable Impulse installé : `<programme>/impulse/Impulse.exe`.
 pub fn impulse_exe(root: &AppRoot) -> PathBuf {
     impulse_root(root).join("Impulse.exe")

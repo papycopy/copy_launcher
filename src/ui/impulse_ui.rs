@@ -507,6 +507,27 @@ fn open_impulse_popup(
                         }
                     }
                 }
+                Ok(ImpulseInstallEvent::UpToDate(tag)) => {
+                    // Déjà à la dernière version : on s'arrête ici, sans
+                    // télécharger (l'événement Finished suivant est ignoré).
+                    IMPULSE_INSTALLING.store(false, Ordering::SeqCst);
+                    busy.set(false);
+                    cancel_btn.set_visible(false);
+                    close_btn.set_label("Fermer");
+                    close_btn.remove_css_class("btn-launch-green");
+                    close_btn.set_visible(true);
+                    pb.set_fraction(1.0);
+                    pb.set_text(Some("100 %"));
+                    stage_lbl.set_label(&format!(
+                        "✓ Impulse est déjà à la dernière version ({tag})"
+                    ));
+                    detail_lbl.set_label("Aucune mise à jour disponible — rien à télécharger.");
+                    st_c.set_label(&format!(
+                        "Impulse déjà à la dernière version ({tag}) ✓"
+                    ));
+                    sync_impulse_banner(&root_done);
+                    return gtk4::glib::ControlFlow::Break;
+                }
                 Ok(ImpulseInstallEvent::Finished(Ok(exe_path))) => {
                     IMPULSE_INSTALLING.store(false, Ordering::SeqCst);
                     busy.set(false);

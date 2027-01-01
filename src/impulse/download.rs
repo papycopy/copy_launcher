@@ -210,8 +210,16 @@ fn is_valid_impulse_pe(path: &Path) -> bool {
         && &head == b"MZ"
 }
 
+/// Interroge la dernière release GitHub d'Impulse (tag + asset `Impulse.zip`)
+/// sans rien télécharger.
+pub(super) fn fetch_latest_release() -> Result<ReleaseAsset> {
+    let json = curl_text(RELEASE_API_URL)?;
+    parse_release_json(&json)
+}
+
 /// Interroge la dernière release, télécharge `Impulse.zip`, vérifie son empreinte
-/// SHA-256, puis extrait `Impulse.exe` atomiquement dans `dir/`.
+/// SHA-256, puis extrait `Impulse.exe` atomiquement dans `dir/` et écrit le
+/// marqueur `.version` (tag GitHub) à côté.
 pub(super) fn download_latest(
     dir: &Path,
     tx: &Sender<ImpulseInstallEvent>,
@@ -309,6 +317,12 @@ pub(super) fn download_latest(
     let exe = dir.join(EXE_NAME);
     std::fs::rename(&tmp_exe, &exe).context("enregistrement atomique de Impulse.exe")?;
     let _ = std::fs::remove_file(&zip);
+    if !asset.tag.is_empty() {
+        let _ = std::fs::write(
+            dir.join(crate::impulse::VERSION_MARKER),
+            format!("{}\n", asset.tag),
+        );
+    }
     Ok(())
 }
 
