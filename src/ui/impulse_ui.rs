@@ -241,6 +241,20 @@ pub fn open_impulse_missing_dialog(
     win.present();
 }
 
+/// Opération Impulse déclenchée depuis l'interface : installation première ou
+/// mise à jour vers la dernière release GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpulseOp {
+    Install,
+    Update,
+}
+
+impl ImpulseOp {
+    fn is_update(self) -> bool {
+        self == ImpulseOp::Update
+    }
+}
+
 pub fn open_impulse_install_popup(
     parent: Option<&Window>,
     root: &AppRoot,
@@ -248,7 +262,30 @@ pub fn open_impulse_install_popup(
     on_changed: Rc<dyn Fn()>,
     after_install: Option<Rc<dyn Fn()>>,
 ) {
-    if impulse::is_installed(root) {
+    open_impulse_popup(parent, root, status, on_changed, after_install, ImpulseOp::Install);
+}
+
+/// Met à jour Impulse vers la dernière release GitHub (remplace `Impulse.exe`
+/// atomiquement, après vérification SHA-256). Les données partagées sont
+/// conservées.
+pub fn open_impulse_update_popup(
+    parent: Option<&Window>,
+    root: &AppRoot,
+    status: &Label,
+    on_changed: Rc<dyn Fn()>,
+) {
+    open_impulse_popup(parent, root, status, on_changed, None, ImpulseOp::Update);
+}
+
+fn open_impulse_popup(
+    parent: Option<&Window>,
+    root: &AppRoot,
+    status: &Label,
+    on_changed: Rc<dyn Fn()>,
+    after_install: Option<Rc<dyn Fn()>>,
+    op: ImpulseOp,
+) {
+    if !op.is_update() && impulse::is_installed(root) {
         status.set_label(&format!(
             "Impulse est déjà installé : {}",
             impulse::impulse_exe(root).display()
@@ -273,7 +310,11 @@ pub fn open_impulse_install_popup(
     }
 
     let win = Window::builder()
-        .title("Installation d'Impulse")
+        .title(if op.is_update() {
+            "Mise à jour d'Impulse"
+        } else {
+            "Installation d'Impulse"
+        })
         .modal(true)
         .default_width(540)
         .resizable(false)
@@ -310,7 +351,11 @@ pub fn open_impulse_install_popup(
     content.set_margin_top(20);
     content.set_margin_bottom(20);
 
-    let header = Label::new(Some("⬇ Installation d'Impulse"));
+    let header = Label::new(Some(if op.is_update() {
+        "🔄 Mise à jour d'Impulse"
+    } else {
+        "⬇ Installation d'Impulse"
+    }));
     header.set_xalign(0.0);
     header.add_css_class("title-3");
     content.append(&header);
@@ -415,13 +460,21 @@ pub fn open_impulse_install_popup(
     win.set_child(Some(&content));
     win.present();
 
-    status.set_label("Installation d'Impulse en cours…");
+    status.set_label(if op.is_update() {
+        "Mise à jour d'Impulse en cours…"
+    } else {
+        "Installation d'Impulse en cours…"
+    });
 
     let (tx, rx) = mpsc::channel::<ImpulseInstallEvent>();
     let root_thread = root.clone();
     let cancel_thread = cancel_flag.clone();
     std::thread::spawn(move || {
-        impulse::install_with_progress(&root_thread, tx, cancel_thread);
+        if op.is_update() {
+            impulse::update_with_progress(&root_thread, tx, cancel_thread);
+        } else {
+            impulse::install_with_progress(&root_thread, tx, cancel_thread);
+        }
     });
 
     let rx = Rc::new(RefCell::new(rx));
@@ -461,9 +514,18 @@ pub fn open_impulse_install_popup(
                     close_btn.set_visible(true);
                     pb.set_fraction(1.0);
                     pb.set_text(Some("100 %"));
-                    stage_lbl.set_label("✓ Impulse a été installé avec succès !");
+                    stage_lbl.set_label(if op.is_update() {
+                        "✓ Impulse a été mis à jour avec succès !"
+                    } else {
+                        "✓ Impulse a été installé avec succès !"
+                    });
                     detail_lbl.set_label(&format!("Installé dans : {}", exe_path.display()));
-                    st_c.set_label(&format!("Impulse installé ✓ ({})", exe_path.display()));
+                    let ok_msg = if op.is_update() {
+                        format!("Impulse mis à jour ✓ ({})", exe_path.display())
+                    } else {
+                        format!("Impulse installé ✓ ({})", exe_path.display())
+                    };
+                    st_c.set_label(&ok_msg);
                     sync_impulse_banner(&root_done);
 
                     let fin_auto = fin_c.clone();
@@ -477,16 +539,29 @@ pub fn open_impulse_install_popup(
                     IMPULSE_INSTALLING.store(false, Ordering::SeqCst);
                     busy.set(false);
                     if cancel_flag.load(Ordering::Relaxed) {
-                        st_c.set_label("Installation d'Impulse annulée.");
+                        st_c.set_label(if op.is_update() {
+                            "Mise à jour d'Impulse annulée."
+                        } else {
+                            "Installation d'Impulse annulée."
+                        });
                         if !closed_c.get() {
                             closed_c.set(true);
                             win_c.close();
                         }
                     } else {
-                        stage_lbl.set_label("⚠ Échec de l'installation d'Impulse");
+                        stage_lbl.set_label(if op.is_update() {
+                            "⚠ Échec de la mise à jour d'Impulse"
+                        } else {
+                            "⚠ Échec de l'installation d'Impulse"
+                        });
                         err_lbl.set_label(&format!("Détail : {err}"));
                         err_lbl.set_visible(true);
-                        st_c.set_label(&format!("Installation d'Impulse : échec — {err}"));
+                        let err_msg = if op.is_update() {
+                            format!("Mise à jour d'Impulse : échec — {err}")
+                        } else {
+                            format!("Installation d'Impulse : échec — {err}")
+                        };
+                        st_c.set_label(&err_msg);
                         cancel_btn.set_visible(false);
                         close_btn.set_label("Fermer");
                         close_btn.remove_css_class("btn-launch-green");

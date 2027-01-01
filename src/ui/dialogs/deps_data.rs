@@ -279,6 +279,123 @@ pub fn open_data_window(parent: &ApplicationWindow, root: &AppRoot, status: &Lab
     });
     content.append(&purge_btn);
 
+    content.append(&Separator::new(Orientation::Horizontal));
+    let imp_hdr = Label::new(Some("Impulse (trainers Wand/WeMod & tables Cheat Engine)"));
+    imp_hdr.set_xalign(0.0);
+    imp_hdr.add_css_class("title-4");
+    content.append(&imp_hdr);
+
+    let imp_card = GtkBox::new(Orientation::Vertical, 8);
+    imp_card.add_css_class("deps-card");
+    let imp_top = GtkBox::new(Orientation::Horizontal, 12);
+    let imp_info = GtkBox::new(Orientation::Vertical, 4);
+    imp_info.set_hexpand(true);
+    let imp_title = Label::new(None);
+    imp_title.set_xalign(0.0);
+    let imp_loc = Label::new(None);
+    imp_loc.set_xalign(0.0);
+    imp_loc.set_wrap(true);
+    imp_loc.set_selectable(true);
+    imp_loc.add_css_class("dim-label");
+    imp_info.append(&imp_title);
+    imp_info.append(&imp_loc);
+
+    let imp_upd_btn = Button::with_label("🔄 Mettre à jour Impulse");
+    imp_upd_btn.add_css_class("suggested-action");
+    imp_upd_btn.set_valign(Align::Center);
+    imp_upd_btn.set_tooltip_text(Some(
+        "Télécharger la dernière release GitHub de tweak-for-me/impulse (SHA-256 vérifié)",
+    ));
+    let imp_inst_btn = Button::with_label("⬇ Installer Impulse");
+    imp_inst_btn.add_css_class("btn-impulse-blue");
+    imp_inst_btn.set_valign(Align::Center);
+    let imp_uninst_btn = Button::with_label("🗑 Désinstaller Impulse");
+    imp_uninst_btn.add_css_class("destructive-action");
+    imp_uninst_btn.set_valign(Align::Center);
+    imp_uninst_btn.set_tooltip_text(Some(
+        "Supprime Impulse.exe et les liens des préfixes ; les données partagées (impulse_data/) sont conservées",
+    ));
+
+    imp_top.append(&imp_info);
+    imp_top.append(&imp_upd_btn);
+    imp_top.append(&imp_inst_btn);
+    imp_top.append(&imp_uninst_btn);
+    imp_card.append(&imp_top);
+    content.append(&imp_card);
+
+    let imp_refresh: Rc<dyn Fn()> = {
+        let r = root.clone();
+        let t = imp_title.clone();
+        let l = imp_loc.clone();
+        let ub = imp_upd_btn.clone();
+        let ib = imp_inst_btn.clone();
+        let xb = imp_uninst_btn.clone();
+        Rc::new(move || {
+            if crate::impulse::is_installed(&r) {
+                let exe = crate::impulse::impulse_exe(&r);
+                t.set_label("✓ Impulse est installé");
+                l.set_label(&format!("Emplacement : {}", exe.display()));
+                ub.set_visible(true);
+                ib.set_visible(false);
+                xb.set_visible(true);
+            } else {
+                t.set_label("⚠ Impulse n'est pas installé");
+                l.set_label(&format!(
+                    "Dossier d'installation prévu : {}",
+                    crate::impulse::impulse_root(&r).display()
+                ));
+                ub.set_visible(false);
+                ib.set_visible(true);
+                xb.set_visible(false);
+            }
+        })
+    };
+    (imp_refresh)();
+
+    imp_uninst_btn.connect_clicked({
+        let r = root.clone();
+        let st = status.clone();
+        let rf = imp_refresh.clone();
+        move |btn| {
+            btn.set_sensitive(false);
+            match crate::impulse::uninstall(&r) {
+                Ok(()) => {
+                    st.set_label("Impulse a été désinstallé.");
+                    impulse_ui::sync_impulse_banner(&r);
+                    (rf)();
+                }
+                Err(e) => {
+                    btn.set_sensitive(true);
+                    st.set_label(&format!("Désinstallation d'Impulse : échec — {e:#}"));
+                }
+            }
+        }
+    });
+
+    imp_upd_btn.connect_clicked({
+        let w = win.clone();
+        let r = root.clone();
+        let st = status.clone();
+        let rf = imp_refresh.clone();
+        move |_| {
+            let rf2 = rf.clone();
+            let cb: Rc<dyn Fn()> = Rc::new(move || (rf2)());
+            impulse_ui::open_impulse_update_popup(Some(&w), &r, &st, cb);
+        }
+    });
+
+    imp_inst_btn.connect_clicked({
+        let w = win.clone();
+        let r = root.clone();
+        let st = status.clone();
+        let rf = imp_refresh;
+        move |_| {
+            let rf2 = rf.clone();
+            let cb: Rc<dyn Fn()> = Rc::new(move || (rf2)());
+            impulse_ui::open_impulse_install_popup(Some(&w), &r, &st, cb, None);
+        }
+    });
+
     close_btn.connect_clicked({
         let w = win.clone();
         move |_| w.close()

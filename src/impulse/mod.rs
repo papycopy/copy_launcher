@@ -22,7 +22,9 @@ use anyhow::{Context, Result};
 
 use crate::config::AppRoot;
 
-pub use install::{ImpulseInstallEvent, install_with_progress, uninstall};
+pub use install::{
+    ImpulseInstallEvent, install_with_progress, uninstall, update_with_progress,
+};
 pub use launch::launch_with_game_and_policy;
 pub use prefix::needs_first_setup;
 

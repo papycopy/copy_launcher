@@ -66,6 +66,39 @@ fn install_inner(
     Ok(impulse_exe(root))
 }
 
+/// Met à jour Impulse vers la dernière release GitHub : retélécharge
+/// `Impulse.zip`, vérifie son SHA-256 et remplace `Impulse.exe` atomiquement.
+/// Si Impulse n'est pas installé, installe simplement la dernière version.
+/// Les données partagées (`impulse_data/`) sont conservées.
+pub fn update_with_progress(
+    root: &AppRoot,
+    tx: Sender<ImpulseInstallEvent>,
+    cancel: Arc<AtomicBool>,
+) {
+    let res = update_inner(root, &tx, &cancel).map_err(|e| format!("{e:#}"));
+    let _ = tx.send(ImpulseInstallEvent::Finished(res));
+}
+
+fn update_inner(
+    root: &AppRoot,
+    tx: &Sender<ImpulseInstallEvent>,
+    cancel: &AtomicBool,
+) -> Result<std::path::PathBuf> {
+    let dir = impulse_root(root);
+    std::fs::create_dir_all(&dir).context("création du dossier impulse/")?;
+    super::ensure_shared_dirs(root)?;
+
+    if is_cancelled(cancel) {
+        anyhow::bail!("Mise à jour annulée.");
+    }
+    download_latest(&dir, tx, cancel)?;
+    if is_cancelled(cancel) {
+        anyhow::bail!("Mise à jour annulée.");
+    }
+    emit_progress(tx, "Mise à jour terminée ✓", Some(1.0), "");
+    Ok(impulse_exe(root))
+}
+
 /// Désinstalle Impulse : arrête les processus Impulse des préfixes, retire les
 /// liens AppData partagés, supprime `impulse/Impulse.exe` et les fichiers
 /// temporaires. Les données partagées (`impulse_data/`) sont conservées.
