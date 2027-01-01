@@ -84,7 +84,10 @@ pub fn update_with_progress(
 /// Normalise un tag de version GitHub pour comparaison : minuscules, préfixe
 /// `v`/`V` retiré (ex. `V0.16.0` et `v0.16.0` et `0.16.0` équivaut).
 fn normalize_tag(tag: &str) -> String {
-    tag.trim().trim_start_matches(['v', 'V']).trim().to_ascii_lowercase()
+    tag.trim()
+        .trim_start_matches(['v', 'V'])
+        .trim()
+        .to_ascii_lowercase()
 }
 
 fn update_inner(

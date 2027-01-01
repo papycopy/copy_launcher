@@ -262,7 +262,14 @@ pub fn open_impulse_install_popup(
     on_changed: Rc<dyn Fn()>,
     after_install: Option<Rc<dyn Fn()>>,
 ) {
-    open_impulse_popup(parent, root, status, on_changed, after_install, ImpulseOp::Install);
+    open_impulse_popup(
+        parent,
+        root,
+        status,
+        on_changed,
+        after_install,
+        ImpulseOp::Install,
+    );
 }
 
 /// Met à jour Impulse vers la dernière release GitHub (remplace `Impulse.exe`
@@ -518,13 +525,10 @@ fn open_impulse_popup(
                     close_btn.set_visible(true);
                     pb.set_fraction(1.0);
                     pb.set_text(Some("100 %"));
-                    stage_lbl.set_label(&format!(
-                        "✓ Impulse est déjà à la dernière version ({tag})"
-                    ));
+                    stage_lbl
+                        .set_label(&format!("✓ Impulse est déjà à la dernière version ({tag})"));
                     detail_lbl.set_label("Aucune mise à jour disponible — rien à télécharger.");
-                    st_c.set_label(&format!(
-                        "Impulse déjà à la dernière version ({tag}) ✓"
-                    ));
+                    st_c.set_label(&format!("Impulse déjà à la dernière version ({tag}) ✓"));
                     sync_impulse_banner(&root_done);
                     return gtk4::glib::ControlFlow::Break;
                 }

@@ -622,12 +622,11 @@ fn open_purge_confirm2(
                 }
                 // Données partagées hors racine (Impulse : connexion, cache,
                 // tables ; ancien login WeMod) — supprimées avec le reste.
-                let res = crate::impulse::remove_shared_data()
-                    .and_then(|shared| {
-                        let mut removed = r.purge_data()?;
-                        removed.extend(shared);
-                        Ok(removed)
-                    });
+                let res = crate::impulse::remove_shared_data().and_then(|shared| {
+                    let mut removed = r.purge_data()?;
+                    removed.extend(shared);
+                    Ok(removed)
+                });
                 let _ = tx.send(res.map_err(|e| format!("{e:#}")));
             });
             let rx = Rc::new(RefCell::new(rx));
