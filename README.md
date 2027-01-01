@@ -2,7 +2,17 @@
 
 Lanceur graphique moderne de jeux Windows (`.exe`) pour Linux, écrit en **Rust + GTK4 (`gtk-rs`)**, avec **un préfixe Proton/Wine totalement isolé par jeu**.
 
-![Aperçu Copy Launcher 1.2.0](Capture.png)
+![Aperçu Copy Launcher 1.3.0](Capture.png)
+
+## Nouveautés (v1.3.0)
+
+- **Impulse remplace WeMod/Wand** (devenu payant) : installation en un clic depuis « Dépendances » ou la bannière d'accueil, avec vérification **SHA-256** du digest GitHub et bouton bleu **« I »** par jeu (Grille/Liste) pour lancer un jeu avec ses trainers Wand/WeMod et tables Cheat Engine ([tweak-for-me/impulse](https://github.com/tweak-for-me/impulse)) ;
+- **Mise à jour d'Impulse avec vérification de version** : la dernière release GitHub est comparée au marqueur `.version` local — aucun téléchargement si déjà à jour ;
+- **Désinstallation d'Impulse avec choix** : une confirmation propose de conserver les données partagées (connexion, cache WebView2, tables — réinstallation sans reconnexion) ou de **tout supprimer** (`impulse_data/` et ancien login WeMod `wemod_login/`) pour repartir de zéro ;
+- **Purge complète étendue** : « 🧹 Purger toutes les données » supprime désormais aussi les données partagées d'Impulse et l'ancien login WeMod, en plus de la racine de données ;
+- **Données Impulse partagées et robustes** : session, réglages et navigateurs WebView2 conservés entre tous les jeux et tous les dossiers de données (`~/.config/copy_launcher/impulse_data/`), préfixes Proton préparés automatiquement (liens AppData, polices, fenêtre non décorée).
+
+> **Limitation connue (Impulse 0.16.0 sous Proton) :** voir la section « Dossier de données » ci-dessous (suivi upstream [tweak-for-me/impulse#149](https://github.com/tweak-for-me/impulse/issues/149) ; les tables Cheat Engine restent une alternative).
 
 ## Nouveautés majeures (v1.2.0)
 
@@ -50,8 +60,8 @@ Les **données Impulse** (session Wand, réglages, tables et navigateur WebView2
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS
 
 ```sh
-curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher-1.2.0-1-x86_64.pkg.tar.xz
-sudo pacman -U ./copy_launcher-1.2.0-1-x86_64.pkg.tar.xz
+curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.3.0/copy_launcher-1.3.0-1-x86_64.pkg.tar.xz
+sudo pacman -U ./copy_launcher-1.3.0-1-x86_64.pkg.tar.xz
 ```
 
 Un fichier `packaging/arch/PKGBUILD` est également fourni dans le dépôt pour compiler et installer localement via `makepkg -si`.
@@ -59,20 +69,20 @@ Un fichier `packaging/arch/PKGBUILD` est également fourni dans le dépôt pour 
 ### Debian / Ubuntu / Linux Mint / Zorin OS
 
 ```sh
-curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher_1.2.0-1_amd64.deb
-sudo apt install ./copy_launcher_1.2.0-1_amd64.deb
+curl -fsSL -O https://github.com/papycopy/copy_launcher/releases/download/v1.3.0/copy_launcher_1.3.0-1_amd64.deb
+sudo apt install ./copy_launcher_1.3.0-1_amd64.deb
 ```
 
 ### Fedora / RHEL / openSUSE / Bazzite
 
 ```sh
-sudo dnf -y install https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher-1.2.0-1.x86_64.rpm
+sudo dnf -y install https://github.com/papycopy/copy_launcher/releases/download/v1.3.0/copy_launcher-1.3.0-1.x86_64.rpm
 ```
 
 ### Solus
 
 ```sh
-sudo eopkg -y install https://github.com/papycopy/copy_launcher/releases/download/v1.2.0/copy_launcher-1.2.0-1-1-x86_64.eopkg
+sudo eopkg -y install https://github.com/papycopy/copy_launcher/releases/download/v1.3.0/copy_launcher-1.3.0-1-1-x86_64.eopkg
 ```
 
 Dépendances runtime : GTK4 (`gtk4` sur Arch/Fedora, `libgtk-4-1` sur Debian/Ubuntu, `libgtk-4` sur Solus), `curl` et `unzip`.
@@ -82,7 +92,7 @@ Dépendances runtime : GTK4 (`gtk4` sur Arch/Fedora, `libgtk-4-1` sur Debian/Ubu
 ```sh
 copy_launcher                         # ouvre l'interface GTK4 (ou remet la fenêtre existante au premier plan)
 copy_launcher <jeu.exe>               # lance directement un jeu avec son préfixe dédié
-copy_launcher --version               # affiche la version actuelle (1.2.0)
+copy_launcher --version               # affiche la version actuelle (1.3.0)
 copy_launcher --check-deps            # vérifie les dépendances runtime et outils gaming (Proton, UMU, MangoHud…)
 copy_launcher --install-deps          # installe uniquement les dépendances runtime manquantes
 copy_launcher --scan                  # liste les jeux détectés (Steam/Heroic/Lutris/Bottles/Faugus)

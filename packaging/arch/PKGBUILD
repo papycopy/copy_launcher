@@ -1,6 +1,6 @@
 # Maintainer: Julien <julien@depoa.julien68.fr>
 pkgname=copy_launcher
-pkgver=1.2.0
+pkgver=1.3.0
 pkgrel=1
 pkgdesc="Lanceur GTK4 de jeux Windows (Proton/UMU/Wine) avec préfixes isolés par jeu, métadonnées FR et trainers FLiNG/Impulse"
 arch=('x86_64')
